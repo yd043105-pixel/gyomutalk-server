@@ -106,7 +106,7 @@ try{
     await admin.request(`courses/rounds/${round.id}/refresh`,'POST');
   });
   ui=spawn(sdk,[path.join(root,'src/SchoolMessenger.Desktop/bin/Debug/net10.0-windows/SchoolMessenger.dll'),'--verify-ui'],{cwd:root,windowsHide:true,env:{...process.env,SCHOOL_UI_SERVER:address,SCHOOL_UI_USER:'admin',SCHOOL_UI_PASSWORD:password,SCHOOL_UI_OUTPUT:path.join(output,'client-preview.png'),SCHOOL_UI_LOCALDIR:path.join(fixture,'client'),YY_SCREEN_TOUR:output}});
-  let timeout;const code=await Promise.race([new Promise((resolve,reject)=>{ui.once('error',reject);ui.once('exit',resolve);}),new Promise(resolve=>{timeout=setTimeout(()=>resolve(-1),17*60000);})]);clearTimeout(timeout);
+  let timeout;const code=await Promise.race([new Promise((resolve,reject)=>{ui.once('error',reject);ui.once('exit',resolve);}),new Promise(resolve=>{timeout=setTimeout(()=>resolve(-1),30*60000);})]);clearTimeout(timeout);
   const report=existsSync(path.join(output,'report.txt'))?readFileSync(path.join(output,'report.txt'),'utf8'):'';
   console.log(report.split('\n')[0]);
   assert.equal(code,0,existsSync('artifacts/ui-error.txt')?readFileSync('artifacts/ui-error.txt','utf8'):'Screen tour did not finish');

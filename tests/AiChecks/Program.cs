@@ -85,6 +85,10 @@ var (swapOrder, swapReason) = SwapAdvice.Read("2, 1\n오후를 피하라는 요�
 Check(swapOrder.SequenceEqual([1, 0, 2]) && swapReason.StartsWith("오후를"), "the AI's numbers set the order, a candidate it skips stays at the end, and its reason is kept");
 Check(SwapAdvice.Read("3,3,9,1", 3).Order.SequenceEqual([2, 0, 1]) && SwapAdvice.Read("잘 모르겠습니다.", 2) is { Order: [0, 1], Reason: "잘 모르겠습니다." },
     "repeated or unknown numbers are ignored, and an answer without numbers keeps the program's order");
+// Messages the helper and the timetable windows write pick 을/를 and 은/는 by the word's last sound.
+Check("11.27(금) 1교시" + Josa.Eul("11.27(금) 1교시") == "11.27(금) 1교시를" && "금요일 1교시 · 모든 학년" + Josa.Eul("금요일 1교시 · 모든 학년") == "금요일 1교시 · 모든 학년을" &&
+    Josa.Eun("화 2교시 · 3학년") == "은" && Josa.Eul("물리학(심화)") == "를" && Josa.Eul("18443") == "을" && Josa.Eul("2") == "를" && Josa.Eul("Python") == "을(를)",
+    "particles follow the last sound of the word, and a word that cannot be read keeps both");
 
 var folder = Path.Combine(Path.GetTempPath(), "ai-checks-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(folder);
 try

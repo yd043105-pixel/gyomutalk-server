@@ -28,7 +28,7 @@ internal static class SimpleOperation
         catch(SocketException)
         {
             var owner=System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(e=>e.Port==port);
-            throw new InvalidOperationException("포트 "+port+"을(를) 다른 프로그램이 사용 중입니다. 다른 서버 프로그램이나 보안 프로그램을 확인하거나, 이미 실행 중인 교무톡 서버가 있는지 확인하세요."+(owner?"":" (Windows 예약 포트일 수 있습니다.)"));
+            throw new InvalidOperationException("포트 "+port+Josa.Eul(port.ToString())+" 다른 프로그램이 사용 중입니다. 다른 서버 프로그램이나 보안 프로그램을 확인하거나, 이미 실행 중인 교무톡 서버가 있는지 확인하세요."+(owner?"":" (Windows 예약 포트일 수 있습니다.)"));
         }
     }
     // Verification binds to loopback so a developer PC does not get a firewall prompt.

@@ -651,9 +651,11 @@ public sealed partial class Timetables
             try { ApplySwap(next, swap, teachers: false); } catch (FilePolicyException) { return null; }
             return Blocked(next, swap.Changes, marks) is null ? next : null;
         }
+        // Every trade stays within the school's range on its own: the second trade that frees a partner may start in another
+        // week than the asked one, so its partner is measured from there, not from the asked week.
         IEnumerable<TimetablePosition> Partners(SwapProjection state, TimetablePosition at, HashSet<TimetablePosition> used) =>
             state.Lessons.Where(l => l.Key.ClassId == at.ClassId && l.Key != at && dates.Contains(l.Key.Date) && l.Value.Subject.Length > 0 &&
-                    !used.Contains(l.Key) && !SameLesson(l.Value, state.Lessons[at])).Select(l => l.Key)
+                    !used.Contains(l.Key) && Within(at, l.Key, weeks) && !SameLesson(l.Value, state.Lessons[at])).Select(l => l.Key)
                 .OrderBy(l => l.Date == at.Date ? 0 : WeekOf(l.Date) == WeekOf(at.Date) ? 1 : 2).ThenBy(l => Math.Abs(Day(l.Date) - Day(at.Date))).ThenBy(l => l.Period).ToArray();
         // Same day first, then the rest of that week, then another week.
         int Cost(TimetableExchange[] made) => (made.All(e => e.First.Date == e.Second.Date) ? 0 : made.All(e => WeekOf(e.First.Date) == WeekOf(e.Second.Date)) ? 1000 : 2000) + made.Length * 10 + made.Sum(e => Math.Abs(Day(e.First.Date) - Day(e.Second.Date)));

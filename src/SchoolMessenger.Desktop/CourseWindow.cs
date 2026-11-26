@@ -248,9 +248,9 @@ public sealed partial class CourseWindow : Window
                     AutomationProperties.SetName(toggle, (closed ? "폐강 취소 " : "폐강 ") + courseName); Grid.SetColumn(toggle, 3); line.Children.Add(toggle);
                     toggle.Click += async (_, _) => await Run(async () =>
                     {
-                        if (!closed && Notice.Show(this, $"‘{courseName}’을(를) 폐강할까요?\n\n이 과목을 고른 학생 {people}명은 자기 링크를 다시 열면 이 선택군을 다시 골라야 합니다. 학생 화면에 바로 반영됩니다.\n마감일이 지났다면 ‘수정’에서 마감일을 늘린 뒤 ‘폐강 재선택’의 학생들에게 링크를 다시 보내세요.", "폐강", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                        if (!closed && Notice.Show(this, $"‘{courseName}’{Josa.Eul(courseName)} 폐강할까요?\n\n이 과목을 고른 학생 {people}명은 자기 링크를 다시 열면 이 선택군을 다시 골라야 합니다. 학생 화면에 바로 반영됩니다.\n마감일이 지났다면 ‘수정’에서 마감일을 늘린 뒤 ‘폐강 재선택’의 학생들에게 링크를 다시 보내세요.", "폐강", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
                         await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, $"api/courses/rounds/{round.Id}/closed", new { group = groupIndex, course = courseName, closed = !closed });
-                        await ShowRound(round.Id, false); Say(closed ? $"‘{courseName}’ 폐강을 취소했습니다. 학생 화면에 다시 나옵니다." : $"‘{courseName}’을(를) 폐강했습니다. ‘폐강 재선택’에서 다시 골라야 하는 학생을 볼 수 있습니다.", false);
+                        await ShowRound(round.Id, false); Say(closed ? $"‘{courseName}’ 폐강을 취소했습니다. 학생 화면에 다시 나옵니다." : $"‘{courseName}’{Josa.Eul(courseName)} 폐강했습니다. ‘폐강 재선택’에서 다시 골라야 하는 학생을 볼 수 있습니다.", false);
                     }, round.PublishedAt is null ? null : "학생 화면에 반영하는 중…");
                     stack.Children.Add(line);
                 }

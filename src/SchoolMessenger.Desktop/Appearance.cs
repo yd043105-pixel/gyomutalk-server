@@ -41,6 +41,8 @@ public static class Appearance
             resources["Blue"] = SystemColors.HighlightBrush;
             resources["OnAccent"] = SystemColors.HighlightTextBrush;
             resources["Line"] = resources["GlassLine"] = SystemColors.WindowTextBrush;
+            // Times kept out of trades: the system's control colour, which its text colour always reads on.
+            resources["FixedTint"] = SystemColors.ControlBrush;
         }
     }
 }

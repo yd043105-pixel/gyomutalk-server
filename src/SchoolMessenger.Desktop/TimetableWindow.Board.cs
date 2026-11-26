@@ -133,7 +133,7 @@ public sealed partial class TimetableWindow
         Key("내 수업", "Pale"); Key("바꿀 수 있는 수업", "SuccessTint"); Key("이번 신청으로 바뀐 칸", "ChangeTint");
         // Shown only while the request has one, so the legend still fits a small window.
         if (boardPlan.Overlaps is { Length: > 0 }) Key("겹친 수업", "WarningTint");
-        if (boardPlan.Slots.Any(s => s.Fixed)) Key("교체하지 않는 시간", "Line");
+        if (boardPlan.Slots.Any(s => s.Fixed)) Key("교체하지 않는 시간", "FixedTint");
         var bundleKey = AdminUi.Label("◆ 묶음수업 · 같은 색은 같은 묶음", "Muted", 12); bundleKey.TextWrapping = TextWrapping.NoWrap; legend.Children.Add(bundleKey);
         if (boardPlan.Unavailable is { Length: > 0 }) { var markKey = AdminUi.Label("   ⊘·불가 수업 불가 표시", "Muted", 12); markKey.TextWrapping = TextWrapping.NoWrap; legend.Children.Add(markKey); }
 
@@ -309,7 +309,8 @@ public sealed partial class TimetableWindow
                     }
                     BoardPaint(cell, p == 1);
                     if (locked) { cell.Opacity = 0.4; cell.Cursor = Cursors.No; cell.ToolTip = "다른 선생님의 수업 불가 시간은 시간표 담당자만 표시할 수 있습니다."; }
-                    else if (boardMarking) cell.Cursor = Cursors.Hand;
+                    // A lesson can be picked (or marked): the pointer says so.
+                    else if (boardMarking || lessons.Length > 0) cell.Cursor = Cursors.Hand;
                     cell.MouseLeftButtonDown += (_, e) =>
                     {
                         if (boardMarking) { if (!locked) _ = Run(() => BoardMark(day, period, teacher.Key, teacher.Name, teacher.Mine)); return; }
@@ -373,7 +374,7 @@ public sealed partial class TimetableWindow
         if (kind == "empty") cell.Background = System.Windows.Media.Brushes.Transparent;
         // A lesson of a bundle wears its bundle's colour; picking, options and changes still show over it.
         else if (kind is "lesson" or "mine" && BundleTint.TryGetValue(cell, out var tint)) cell.Background = tint;
-        else cell.SetResourceReference(Border.BackgroundProperty, kind switch { "option" => "SuccessTint", "overlap" => "WarningTint", "blocked" => "Subtle", "fixed" => "Line", "changed" => "ChangeTint", "mine" or "pick" => "Pale", _ => "Surface" });
+        else cell.SetResourceReference(Border.BackgroundProperty, kind switch { "option" => "SuccessTint", "overlap" => "WarningTint", "blocked" => "Subtle", "fixed" => "FixedTint", "changed" => "ChangeTint", "mine" or "pick" => "Pale", _ => "Surface" });
         // An orange-edged cell can be taken too, but it leaves a teacher with two lessons until one more is moved.
         cell.SetResourceReference(Border.BorderBrushProperty, kind switch { "option" => "Success", "overlapOption" or "overlap" => "Warning", "pick" => "Blue", _ => dayStart ? "LineStrong" : "Line" });
         cell.BorderThickness = kind is "option" or "pick" or "overlapOption" ? new Thickness(2) : new Thickness(dayStart ? 2 : 1, 0, 0, 1);

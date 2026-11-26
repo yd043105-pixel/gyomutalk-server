@@ -94,7 +94,7 @@ public partial class SurveyWindow : Window
     {
         if (questions.Count >= 20) { CreateFeedback.Text = "문항은 최대 20개입니다."; return; }
         var panel = new StackPanel(); var card = AdminUi.Card(panel, 16); card.Margin = new Thickness(0, 8, 0, 0);
-        var header = new DockPanel(); var remove = new Button { Content = "삭제", HorizontalAlignment = HorizontalAlignment.Right }; remove.SetResourceReference(StyleProperty, "SubtleButton"); DockPanel.SetDock(remove, Dock.Right); header.Children.Add(remove); header.Children.Add(new TextBlock { Text = "문항", FontWeight = FontWeights.SemiBold }); panel.Children.Add(header);
+        var header = new DockPanel(); var remove = new Button { Content = "삭제", HorizontalAlignment = HorizontalAlignment.Right }; remove.SetResourceReference(StyleProperty, "DangerButton"); DockPanel.SetDock(remove, Dock.Right); header.Children.Add(remove); header.Children.Add(new TextBlock { Text = "문항", FontWeight = FontWeights.SemiBold }); panel.Children.Add(header);
         var title = new TextBox { Text = text, MaxLength = 500, Margin = new Thickness(0, 8, 0, 8), ToolTip = "질문 내용" }; panel.Children.Add(title);
         var row = new StackPanel { Orientation = Orientation.Horizontal }; panel.Children.Add(row);
         var type = new ComboBox { ItemsSource = new[] { "객관식", "주관식" }, SelectedIndex = kind == "text" ? 1 : 0, Width = 130 }; row.Children.Add(type);

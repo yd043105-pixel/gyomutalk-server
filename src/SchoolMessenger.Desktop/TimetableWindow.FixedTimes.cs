@@ -64,19 +64,19 @@ public sealed partial class TimetableWindow
             foreach (var time in times)
             {
                 var row = new DockPanel();
-                var remove = new Button { Content = "삭제", Padding = new Thickness(12, 3, 12, 3) }; remove.SetResourceReference(StyleProperty, "SubtleButton");
+                var remove = new Button { Content = "삭제", Padding = new Thickness(12, 3, 12, 3) }; remove.SetResourceReference(StyleProperty, "DangerButton");
                 AutomationProperties.SetName(remove, FixedLabel(time) + " 삭제");
                 DockPanel.SetDock(remove, Dock.Right); row.Children.Add(remove);
                 var label = AdminUi.Label(FixedLabel(time), "Ink", 13); label.VerticalAlignment = VerticalAlignment.Center; row.Children.Add(label);
-                remove.Click += async (_, _) => await Save(times.Where(t => t != time).ToArray(), FixedLabel(time) + "을(를) 지웠습니다. 이제 선생님들이 이 시간 수업을 바꿀 수 있습니다.");
+                remove.Click += async (_, _) => await Save(times.Where(t => t != time).ToArray(), FixedLabel(time) + Josa.Eul(FixedLabel(time)) + " 지웠습니다. 이제 선생님들이 이 시간 수업을 바꿀 수 있습니다.");
                 var card = AdminUi.Card(row, 10); card.Margin = new Thickness(0, 0, 0, 6); list.Children.Add(card);
             }
         }
         add.Click += async (_, _) =>
         {
             var time = new TimetableFixedTime(day.SelectedIndex + 1, period.SelectedIndex + 1, grade.SelectedIndex == 0 ? 0 : grades[grade.SelectedIndex - 1]);
-            if (times.Contains(time)) { note.Text = FixedLabel(time) + "은(는) 이미 있습니다."; return; }
-            await Save([.. times, time], FixedLabel(time) + "을(를) 추가했습니다. 매주 이 시간 수업은 시간표 담당자만 바꿀 수 있습니다.");
+            if (times.Contains(time)) { note.Text = FixedLabel(time) + Josa.Eun(FixedLabel(time)) + " 이미 있습니다."; return; }
+            await Save([.. times, time], FixedLabel(time) + Josa.Eul(FixedLabel(time)) + " 추가했습니다. 매주 이 시간 수업은 시간표 담당자만 바꿀 수 있습니다.");
         };
         Draw();
         return new(window, day, period, grade, add, list, note);

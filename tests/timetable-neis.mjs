@@ -359,6 +359,11 @@ try{
  const later=await teacher.request('timetable/swap-suggestions','POST',{dates:week5,dependencies:[],exchanges:[],vacate:[{date:wednesday,period:1}]});
  assert.ok(later.length>0&&later.every(i=>i.exchanges.some(e=>!week5.includes(e.second.date)||!week5.includes(e.first.date))),JSON.stringify(later));
  assert.ok(later.every(i=>i.exchanges.flatMap(e=>[e.first.date,e.second.date]).every(d=>d<dayText(date(14)))),'searched past the allowed range');
+ // Each trade on its own stays within the range (a week apart at most), so every way the helper offers can be sent as it is.
+ const weekOf=d=>Math.floor((Date.parse(d+'T00:00:00Z')/86400000+3)/7);
+ assert.ok(later.every(i=>i.exchanges.every(e=>Math.abs(weekOf(e.first.date)-weekOf(e.second.date))<=1)),'a trade reaches further than the range');
+ const laterPlan=await teacher.request('timetable/swap-plan','POST',{dates:week5,dependencies:[]});
+ for(const idea of later){const sent=await teacher.request('timetable/swaps','POST',{id:uid(),revision:laterPlan.revision,exchanges:idea.exchanges,dependencies:[],reason:'출장'});await teacher.request('timetable/swaps/'+sent.id+'/decision','POST',{status:'cancelled'});}
  await duty.request('timetable/swap-range','PUT',{weeks:0});
  assert.deepEqual(await teacher.request('timetable/swap-suggestions','POST',{dates:week5,dependencies:[],exchanges:[],vacate:[{date:wednesday,period:1}]}),[]);
  await duty.request('timetable/swap-range','PUT',{weeks:1});
