@@ -82,6 +82,12 @@ try {
     await admin.request('/api/admin/users', 'POST', { username, name, department, password, isAdmin: false, canBroadcast: false });
   await alice.login('alice'); await bob.login('bob'); await carol.login('carol');
   await presenceChecks({Client,admin,bob,carol,check,password});
+  // The school server takes no reports or privacy requests any more; older programs that still call it are told what to do.
+  const report=kind=>({clientId:randomUUID().replaceAll('-',''),kind,product:'windows',area:kind==='privacy'?'privacy-access':'messages',title:'가상 요청',details:'가상 내용입니다. 열 글자를 넘깁니다.',version:'0.1.1'});
+  for(const kind of ['bug','suggestion','privacy'])await bob.request('/api/feedback','POST',report(kind),410);
+  await bob.request('/api/feedback','GET',undefined,410);
+  for(const gone of ['/api/admin/feedback','/api/admin/feedback/mail-status','/api/admin/feedback/development-export'])await admin.request(gone,'GET',undefined,404);
+  check('Error reports and privacy requests are refused with survey guidance; the administrator review, error mail and developer export are gone');
   await anonymous.request('/hub/negotiate?negotiateVersion=1', 'POST', {}, 401);
   const negotiation = await bob.request('/hub/negotiate?negotiateVersion=1', 'POST', {});
   const hubPath = '/hub?id=' + encodeURIComponent(negotiation.connectionToken);
@@ -118,7 +124,8 @@ try {
   assert.ok(detail.recipients[0].readAt); assert.equal((await bob.request('/api/messages?box=unread')).length, 0); check('per-recipient read receipt');
   await alice.request('/api/messages', 'POST', { ...send, clientId: randomUUID(), all: true, attachmentIds: [] }, 403); check('broadcast authorization');
   const group = await admin.request('/api/messages', 'POST', { clientId: randomUUID(), title: '학교 공지', body: '전체 교직원 안내입니다.', recipientIds: [], attachmentIds: [], all: true });
-  assert.equal((await admin.request('/api/messages/' + group.id)).recipients.length, 4); check('broadcast recipient snapshot');
+  // The server account (the administrator program's own) is no person of the school, so it gets no all-staff message.
+  assert.equal((await admin.request('/api/messages/' + group.id)).recipients.length, 3); check('broadcast recipient snapshot leaves out the server account');
   const sent = await Promise.all(Array.from({ length: 12 }, (_, i) => admin.request('/api/messages', 'POST', { clientId: randomUUID(), title: '동시 전송 ' + i, body: '동시 쓰기 검증', recipientIds: [bob.user.id], attachmentIds: [], all: false })));
   assert.equal(new Set(sent.map(m => m.id)).size, 12); check('12 concurrent sends without loss');
   await admin.request('/api/admin/maintenance', 'POST', {});

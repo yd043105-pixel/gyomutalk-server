@@ -14,7 +14,7 @@ namespace SchoolMessenger.Desktop;
 public sealed partial class OfficeWindow
 {
     string? selectedStaff;string staffFilter="all";
-    record StaffRow(JsonElement User,string Id,string Name,string Department,string Position,string Username,string Seat,bool Active,bool Pending,bool Admin,bool Broadcast,bool Calendar,bool Rooms,bool Timetable,bool Courses=false);
+    record StaffRow(JsonElement User,string Id,string Name,string Department,string Position,string Username,string Seat,bool Active,bool Pending,bool Admin,bool Broadcast,bool Calendar,bool Rooms,bool Timetable,bool Courses=false,string Homeroom="");
     static string Value(JsonElement row,string key)=>row.TryGetProperty(key,out var value)&&value.ValueKind==JsonValueKind.String?value.GetString()??"":"";
     static bool Flag(JsonElement row,string key)=>row.TryGetProperty(key,out var value)&&value.ValueKind==JsonValueKind.True;
     // Member directory: searchable table on the left, the selected teacher's settings on the right (Figma "구성원 · 교직원·권한").
@@ -23,9 +23,9 @@ public sealed partial class OfficeWindow
         var usersTask=api.Get<JsonElement>("api/admin/users");var permissionsTask=api.Get<JsonElement>("api/admin/office/permissions");var pendingTask=api.Get<JsonElement>("api/admin/registrations");var timetableTask=api.Get<JsonElement>("api/admin/timetable-managers");
         var permissions=(await permissionsTask).EnumerateArray().ToDictionary(p=>Value(p,"userId"),p=>(Calendar:Flag(p,"calendarManager"),Rooms:Flag(p,"roomManager"),Courses:Flag(p,"courseManager")));
         var timetableDuty=(await timetableTask).EnumerateArray().Where(e=>Flag(e,"enabled")).Select(e=>Value(e,"id")).ToHashSet();
-        var staff=(await usersTask).EnumerateArray().Select(u=>{var id=Value(u,"id");permissions.TryGetValue(id,out var p);return new StaffRow(u,id,Value(u,"name"),Value(u,"department"),Value(u,"position"),Value(u,"username"),Value(u,"seatIp"),Flag(u,"active"),Flag(u,"activationRequired"),Flag(u,"isAdmin"),Flag(u,"canBroadcast"),p.Calendar,p.Rooms,timetableDuty.Contains(id),p.Courses);}).ToArray();
+        var staff=(await usersTask).EnumerateArray().Select(u=>{var id=Value(u,"id");permissions.TryGetValue(id,out var p);return new StaffRow(u,id,Value(u,"name"),Value(u,"department"),Value(u,"position"),Value(u,"username"),Value(u,"seatIp"),Flag(u,"active"),Flag(u,"activationRequired"),Flag(u,"isAdmin"),Flag(u,"canBroadcast"),p.Calendar,p.Rooms,timetableDuty.Contains(id),p.Courses,Value(u,"homeroom"));}).ToArray();
         var pending=(await pendingTask).GetArrayLength();
-        Page(false);
+        Page(false);Mark("staff");
         Heading("교직원·권한", "교직원 계정과 학교 업무 권한을 한 곳에서 관리합니다.");
         var headerActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
         body.Children.Add(headerActions);
@@ -90,7 +90,7 @@ public sealed partial class OfficeWindow
                 var selected=s.Id==selectedStaff;var row=Columns();
                 var person=new DockPanel();var avatar=AdminUi.Avatar(s.Name);if(selected)avatar.SetResourceReference(Border.BackgroundProperty,"Surface");person.Children.Add(avatar);
                 var names=new StackPanel{Margin=new Thickness(10,0,8,0),VerticalAlignment=VerticalAlignment.Center};var name=AdminUi.Label(s.Name,"Ink",14,true);name.TextTrimming=TextTrimming.CharacterEllipsis;name.TextWrapping=TextWrapping.NoWrap;names.Children.Add(name);names.Children.Add(AdminUi.Label(s.Seat.Length>0?"좌석 "+s.Seat:"좌석 미지정","Faint",12));person.Children.Add(names);row.Children.Add(person);
-                var department=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,8,0)};department.Children.Add(AdminUi.Label(s.Department,"Ink"));if(s.Position.Length>0)department.Children.Add(AdminUi.Label(s.Position,"Muted",12));Grid.SetColumn(department,1);row.Children.Add(department);
+                var department=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,8,0)};department.Children.Add(AdminUi.Label(s.Department,"Ink"));var role=string.Join(" · ",new[]{s.Position,s.Homeroom.Length>0?"담임 "+s.Homeroom:""}.Where(t=>t.Length>0));if(role.Length>0)department.Children.Add(AdminUi.Label(role,"Muted",12));Grid.SetColumn(department,1);row.Children.Add(department);
                 var roles=new WrapPanel{VerticalAlignment=VerticalAlignment.Center};
                 foreach(var (on,label,tone) in new[]{(s.Admin,"관리자","Accent"),(s.Broadcast,"전체 공지","Neutral"),(s.Calendar,"학사일정","Neutral"),(s.Rooms,"특별실","Neutral"),(s.Timetable&&!s.Admin,"시간표","Neutral"),(s.Courses,"교육과정","Neutral")}){if(!on)continue;var badge=AdminUi.Badge(label,tone,false);badge.Margin=new Thickness(0,2,6,2);if(selected)badge.SetResourceReference(Border.BackgroundProperty,"Surface");roles.Children.Add(badge);}
                 Grid.SetColumn(roles,2);row.Children.Add(roles);var state=Status(s);Grid.SetColumn(state,3);row.Children.Add(state);
@@ -119,7 +119,7 @@ public sealed partial class OfficeWindow
                 var cell=new StackPanel{Margin=new Thickness(0,0,0,12)};var caption=AdminUi.Label(label,"Muted",13);caption.Margin=new Thickness(0,0,0,6);cell.Children.Add(caption);
                 var box=new TextBox{Text=value,MaxLength=maxLength};AutomationProperties.SetName(box,label);cell.Children.Add(box);Grid.SetRow(cell,index/2);Grid.SetColumn(cell,index%2==0?0:2);fields.Children.Add(cell);return box;
             }
-            var name=Input("이름",s.Name,0,40);var position=Input("직책",s.Position,1,50);var department=Input("부서",s.Department,2,60);var seat=Input("좌석 IP",s.Seat,3,15);seat.ToolTip="교사 PC 자동 로그인용 IPv4 · 계정 인증을 대신하지 않습니다. 비우면 연결 해제";
+            var name=Input("이름",s.Name,0,40);var position=Input("직책",s.Position,1,50);var department=Input("부서",s.Department,2,60);var seat=Input("좌석 IP",s.Seat,3,15);var homeroom=Input("담임 학반 · 선택",s.Homeroom,4,5);homeroom.ToolTip="예: 3-1 (3학년 1반). 담임이 아니면 비웁니다.";seat.ToolTip="교사 PC 자동 로그인용 IPv4 · 계정 인증을 대신하지 않습니다. 비우면 연결 해제";
             var roles=AdminUi.Group("업무 권한");roles.Margin=new Thickness(0,8,0,0);stack.Children.Add(roles);
             CheckBox Switch(string title,string detail,bool value)
             {
@@ -151,7 +151,7 @@ public sealed partial class OfficeWindow
             {
                 if (name.Text.Trim() != s.Name || department.Text.Trim() != s.Department || position.Text.Trim() != s.Position ||
                     (admin.IsChecked == true) != s.Admin || (broadcast.IsChecked == true) != s.Broadcast)
-                    await api.Send<JsonElement>(HttpMethod.Patch,"api/admin/users/"+s.Id,new{name=name.Text,department=department.Text,position=position.Text,password="",isAdmin=admin.IsChecked==true,canBroadcast=broadcast.IsChecked==true,active=s.Active});
+                    await api.Send<JsonElement>(HttpMethod.Patch,"api/admin/users/"+s.Id,new{name=name.Text,department=department.Text,position=position.Text,homeroom=homeroom.Text.Trim(),password="",isAdmin=admin.IsChecked==true,canBroadcast=broadcast.IsChecked==true,active=s.Active});
                 if(calendar.IsChecked!=s.Calendar||rooms.IsChecked!=s.Rooms||courses.IsChecked!=s.Courses)await api.Send<JsonElement>(HttpMethod.Post,"api/admin/office/permissions",new OfficePermissionRequest(s.Id,calendar.IsChecked==true,rooms.IsChecked==true,courses.IsChecked==true));
                 if(admin.IsChecked!=true&&timetable.IsChecked!=s.Timetable)await api.Send<JsonElement>(HttpMethod.Post,"api/admin/timetable-managers",new{userId=s.Id,enabled=timetable.IsChecked==true});
                 if(seat.Text.Trim()!=s.Seat)await api.Send<JsonElement>(HttpMethod.Post,"api/admin/staff/"+s.Id+"/seat",new StaffSeatRequest(seat.Text.Trim()));
@@ -184,8 +184,8 @@ public sealed partial class OfficeWindow
     };
     async Task Audit()
     {
-        var rows=await api.Get<JsonElement>("api/admin/office/audit");Page(false);
-        Heading("운영 변경 기록","관리자가 바꾼 계정·권한·학교 설정의 최근 운영 변경 기록입니다. 최대 200건까지 보입니다.",null,Embedded?null:("교직원 등록 · 승인",Administration));
+        var rows=await api.Get<JsonElement>("api/admin/office/audit");Page(false);Mark("audit");
+        Heading("운영 변경 기록","관리자가 바꾼 계정·권한·학교 설정의 최근 운영 변경 기록입니다. 최대 200건까지 보입니다.",null,Embedded||Tabbed?null:("교직원 등록 · 승인",Administration));
         var list=new StackPanel();
         foreach(var row in rows.EnumerateArray())
         {
@@ -210,9 +210,10 @@ public sealed partial class OfficeWindow
     async Task Administration()
     {
         var pending=await api.Get<JsonElement>("api/admin/registrations");
-        Page(false);
-        Heading("교직원 등록 · 승인","새 교직원 계정을 미리 만들거나, 교직원이 보낸 가입 신청을 승인합니다.",null,("교직원 목록",StaffList));
-        if(!Embedded)
+        Page(false);Mark("register");
+        // In the administrator program this page is reached from 교직원·권한, so it leads back there; the messenger's window has tabs.
+        Heading("교직원 등록 · 승인","새 교직원 계정을 미리 만들거나, 교직원이 보낸 가입 신청을 승인합니다.",null,Tabbed?null:("교직원 목록",StaffList));
+        if(!Embedded&&!Tabbed)
         {
             // The teacher messenger has no rail, so its administrators get the other pages as a single row of links.
             var links=new WrapPanel{Margin=new Thickness(0,-6,0,16)};
@@ -232,11 +233,11 @@ public sealed partial class OfficeWindow
             var box=new TextBox{MaxLength=maxLength,ToolTip=hint};AutomationProperties.SetName(box,label);cell.Children.Add(box);Grid.SetRow(cell,index/2);Grid.SetColumn(cell,index%2==0?0:2);fields.Children.Add(cell);return box;
         }
         var name=Input("이름",0,40);var login=Input("로그인 이름",1,40,"기본은 본인 이름입니다. 동명이인은 이름.2처럼 구분하세요.");name.TextChanged+=(_,_)=>login.Text=name.Text.Trim();
-        var department=Input("부서",2,60);var position=Input("직책",3,50,"예: 교무부장, 담임");var ip=Input("좌석 IP · 교사 자리 PC 주소 · 선택",4,15,"교사 PC 자동 로그인용 IPv4입니다. 아이디가 아니며 휴대폰 로그인에는 쓰지 않습니다.");
+        var department=Input("부서",2,60);var position=Input("직책",3,50,"예: 교무부장, 담임");var ip=Input("좌석 IP · 교사 자리 PC 주소 · 선택",4,15,"교사 PC 자동 로그인용 IPv4입니다. 아이디가 아니며 휴대폰 로그인에는 쓰지 않습니다.");var homeroom=Input("담임 학반 · 선택",5,5,"예: 3-1 (3학년 1반). 담임이 아니면 비웁니다. 메신저 조직도에서 이름 뒤에 (3-1)로 보입니다.");
         var register=new Button{Content="교직원 등록",HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,4,0,0)};register.SetResourceReference(StyleProperty,"PrimaryButton");form.Children.Add(register);
         register.Click+=async(_,_)=>await Run(async()=>
         {
-            await api.Send<JsonElement>(HttpMethod.Post,"api/admin/staff",new StaffAccountRequest(login.Text.Trim(),name.Text,department.Text,ip.Text,"12345678",position.Text,true));
+            await api.Send<JsonElement>(HttpMethod.Post,"api/admin/staff",new StaffAccountRequest(login.Text.Trim(),name.Text,department.Text,ip.Text,"12345678",position.Text,true,homeroom.Text.Trim()));
             var added=name.Text.Trim();var loginName=login.Text.Trim();await Administration();error.Text=added+" 님을 등록했습니다. 로그인 이름 "+loginName+", 초기 비밀번호 12345678을 알려 주세요.";
         });
         var formCard=AdminUi.Card(form);formCard.VerticalAlignment=VerticalAlignment.Top;content.Children.Add(formCard);

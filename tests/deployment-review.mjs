@@ -8,7 +8,7 @@ import {writeDeploymentReviewFixture} from './deployment-review-fixture.mjs';
 
 const root=process.cwd(),work=path.resolve(process.env.YY_TEST_DATA_ROOT??'.test-data','deployment-review-'+randomUUID());mkdirSync(work,{recursive:true});
 const sdk=path.resolve('.tools/dotnet/dotnet.exe'),dotnet=existsSync(sdk)?sdk:'dotnet',checks=[],base='https://127.0.0.1:18443';
-const env={...process.env,ASPNETCORE_ENVIRONMENT:'Production',Operations__SchoolId:'YY-SYNTHETIC-ONLY',DOTNET_PROCESSOR_COUNT:'2',DOTNET_CLI_TELEMETRY_OPTOUT:'1',Portal__TunnelOnly:'false',Announcements__Address:'',FeedbackMail__Enabled:'false',Operations__AlertMailEnabled:'false'};
+const env={...process.env,ASPNETCORE_ENVIRONMENT:'Production',Operations__SchoolId:'YY-SYNTHETIC-ONLY',DOTNET_PROCESSOR_COUNT:'2',DOTNET_CLI_TELEMETRY_OPTOUT:'1',Portal__TunnelOnly:'false',Announcements__Address:'',Operations__AlertMailEnabled:'false'};
 const check=name=>{checks.push(name);console.log('PASS '+name);};
 let serial=0;
 for(const [project,service]of [['Server','office']]){
@@ -48,9 +48,9 @@ for(const [project,service]of [['Server','office']]){
  const mail=(r,purpose='error-mail')=>{r.basis='school-education-41-7';r.documents['education-applicability']=r.documents.decision;r.externalServices=[{purpose,host:'smtp.gmail.com',port:587,recipient:'synthetic@example.invalid',provider:'Synthetic cloud test',kind:'third-party-cloud',processingCountries:['US'],evidenceId:'security'}];};
  probe('cloud processing cannot be hidden under an on-premises basis',r=>{mail(r);r.basis='on-premises';},{},'cloud-review-basis-required');
  probe('reviewed cloud connection is only a record check',r=>mail(r));
- probe('unreviewed SMTP recipient is blocked',r=>mail(r),{FeedbackMail__Enabled:'true',FeedbackMail__Host:'smtp.gmail.com',FeedbackMail__Recipient:'other@example.invalid'},'review-destination-not-approved');
- probe('recipient case is not broadened for possibly case-sensitive mailboxes',r=>mail(r),{FeedbackMail__Enabled:'true',FeedbackMail__Host:'smtp.gmail.com',FeedbackMail__Recipient:'Synthetic@example.invalid'},'review-destination-not-approved');
- probe('unreviewed SMTP host is blocked',r=>mail(r),{FeedbackMail__Enabled:'true',FeedbackMail__Host:'smtp.other.invalid',FeedbackMail__Recipient:'synthetic@example.invalid'},'review-destination-not-approved');
+ probe('unreviewed SMTP recipient is blocked',r=>mail(r,'operations-mail'),{Operations__AlertMailEnabled:'true',Operations__AlertMailHost:'smtp.gmail.com',Operations__AlertMailRecipient:'other@example.invalid'},'review-destination-not-approved');
+ probe('recipient case is not broadened for possibly case-sensitive mailboxes',r=>mail(r,'operations-mail'),{Operations__AlertMailEnabled:'true',Operations__AlertMailHost:'smtp.gmail.com',Operations__AlertMailRecipient:'Synthetic@example.invalid'},'review-destination-not-approved');
+ probe('unreviewed SMTP host is blocked',r=>mail(r,'operations-mail'),{Operations__AlertMailEnabled:'true',Operations__AlertMailHost:'smtp.other.invalid',Operations__AlertMailRecipient:'synthetic@example.invalid'},'review-destination-not-approved');
  probe('operations alerts require their own reviewed purpose',r=>mail(r),{Operations__AlertMailEnabled:'true',Operations__AlertMailHost:'smtp.gmail.com',Operations__AlertMailRecipient:'synthetic@example.invalid'},'review-destination-not-approved');
  probe('reviewed operations alert is accepted',r=>mail(r,'operations-mail'),{Operations__AlertMailEnabled:'true',Operations__AlertMailHost:'smtp.gmail.com',Operations__AlertMailRecipient:'synthetic@example.invalid'});
  probe('unreviewed bridge destination is blocked',null,{Announcements__Address:'https://other-school.invalid'},'review-destination-not-approved');

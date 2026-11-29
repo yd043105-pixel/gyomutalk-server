@@ -112,6 +112,10 @@ public sealed partial class TimetableWindow
         boardPlan = await api.Send<TimetableSwapPlan>(HttpMethod.Post, "api/timetable/swap-plan",
             new TimetableSwapPlanRequest(BoardDates, boardDependencies, BoardExchanges));
         boardPick = null; boardOptions = []; boardCells.Clear();
+        // A new request starts from the timetable as it is now.
+        if (boardMoves.Count == 0) swapData.Clear();
+        knownLessons.Clear(); foreach (var slot in boardPlan.Slots) knownLessons[slot.Position] = slot.Lesson;
+        var unplaced = await Unplaced();
         ResetBody(board: true);
         // The board fills the window: the title and days stay on top, the request stays at the bottom, only the teachers scroll.
         var page = new DockPanel { Margin = new Thickness(16, 10, 16, 12) };
@@ -187,8 +191,8 @@ public sealed partial class TimetableWindow
         // One line under the title: how to use the board, or what just happened.
         var status = new Grid { MinHeight = 18 };
         boardHint = AdminUi.Label(boardPlan.SwapWeeks is > 0
-            ? "옮길 수업을 누르면 바꿀 수 있는 수업이 초록색으로 표시됩니다. 초록 칸을 누르면 맞바뀝니다. 다른 주 수업과 바꾸려면 수업을 고른 채 ‹ ›로 주를 넘기세요."
-            : "옮길 수업을 누르면 바꿀 수 있는 수업이 초록색으로 표시됩니다. 초록 칸을 누르거나 그 칸으로 끌어다 놓으면 두 수업이 맞바뀝니다.", "Muted", 12);
+            ? "옮길 수업을 누르면 ‘바꿀 시간 고르기’가 열려 이번 주부터 " + (boardPlan.SwapWeeks == 1 ? "다음 주" : boardPlan.SwapWeeks == 2 ? "다다음 주" : boardPlan.SwapWeeks + "주 뒤") + "까지 바꿀 수 있는 시간이 초록색으로 보입니다. 이 표에서 초록 칸으로 끌어다 놓아도 됩니다."
+            : "옮길 수업을 누르면 ‘바꿀 시간 고르기’가 열려 이번 주 안에서 바꿀 수 있는 시간이 초록색으로 보입니다. 이 표에서 초록 칸으로 끌어다 놓아도 됩니다.", "Muted", 12);
         boardHint.TextTrimming = TextTrimming.CharacterEllipsis; boardHint.TextWrapping = TextWrapping.NoWrap;
         feedback.Margin = new Thickness(0); status.Children.Add(boardHint); status.Children.Add(feedback);
         boardHint.Visibility = feedback.Text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -197,6 +201,7 @@ public sealed partial class TimetableWindow
         DockPanel.SetDock(under, Dock.Top); page.Children.Add(under);
 
         var record = BoardRecord(); DockPanel.SetDock(record, Dock.Bottom); page.Children.Add(record);
+        if (unplaced.Lessons.Length > 0 || unplaced.Stuck) { var tray = UnplacedTray(unplaced, null); tray.Margin = new Thickness(0, 8, 0, 0); DockPanel.SetDock(tray, Dock.Bottom); page.Children.Add(tray); }
         page.Children.Add(BoardGrid(pending));
         fixedPage.Child = page; fixedPage.Visibility = Visibility.Visible; pageScroll.Visibility = Visibility.Collapsed;
         // Coming back to the week of the carried lesson picks it there as usual; in another week it offers that week's lessons.
@@ -316,6 +321,13 @@ public sealed partial class TimetableWindow
                         if (boardMarking) { if (!locked) _ = Run(() => BoardMark(day, period, teacher.Key, teacher.Name, teacher.Mine)); return; }
                         dragCell = cell; dragFrom = e.GetPosition(this); BoardPressed(lessons);
                     };
+                    // A press and release on a lesson, without a drag, opens 바꿀 시간 고르기 for it.
+                    cell.MouseLeftButtonUp += async (_, _) =>
+                    {
+                        if (boardMarking || dragCell != cell || lessons.Length == 0) return;
+                        dragCell = null; await boardPicking;
+                        if (boardPick is { } chosen && lessons.Any(l => l.Position == chosen.Position)) await Run(() => SwapPicker(chosen));
+                    };
                     cell.MouseMove += (_, e) =>
                     {
                         if (e.LeftButton != MouseButtonState.Pressed || dragCell != cell || lessons.Length == 0 || (e.GetPosition(this) - dragFrom).Length < 6) return;
@@ -411,11 +423,8 @@ public sealed partial class TimetableWindow
     async Task BoardPickLesson(TimetablePlanSlot slot)
     {
         BoardClearPick();
-        if (!slot.Mine && !CanManageSchedule && slot.BundleName is null)
-        { feedback.Text = "내 수업만 옮길 수 있습니다. 내 수업은 파란색으로 표시됩니다."; return; }
         var what = $"{slot.Lesson.ClassName} {DayLabel(slot.Position.Date)} {slot.Position.Period}교시 {slot.Lesson.Subject}";
-        if (slot.Fixed && !CanManageSchedule)
-        { feedback.Text = what + ": 시간표 담당자가 정한 ‘교체하지 않는 시간’(창의적 체험활동 등)이라 바꿀 수 없습니다. 꼭 바꿔야 하면 시간표 담당자에게 요청하세요."; return; }
+        if (PickRefusal(slot, what) is { } refusal) { feedback.Text = refusal; return; }
         var away = !BoardDates.Contains(slot.Position.Date);
         var monday = TimetableDate(slot.Position.Date); monday = monday.AddDays(-((int)monday.DayOfWeek + 6) % 7);
         if (away && boardPlan?.SwapWeeks is { } allowed && Math.Abs((monday - boardWeek).Days) / 7 > allowed)
@@ -425,8 +434,9 @@ public sealed partial class TimetableWindow
         }
         try
         {
-            var options = await api.Send<TimetableSwapOption[]>(HttpMethod.Post, "api/timetable/swap-options",
-                new TimetableSwapOptionsRequest(BoardDates, boardDependencies, BoardExchanges, slot.Position, true));
+            var options = await BoardEngine() is { } engine ? engine.Options(slot.Position, BoardDates)
+                : await api.Send<TimetableSwapOption[]>(HttpMethod.Post, "api/timetable/swap-options",
+                    new TimetableSwapOptionsRequest(BoardDates, boardDependencies, BoardExchanges, slot.Position, true));
             boardPick = slot; boardOptions = options.ToDictionary(o => o.Target);
             if (boardCells.TryGetValue(slot.Position, out var picked)) BoardPaint(picked, IsDayStart(picked), "pick");
             foreach (var option in options) if (boardCells.TryGetValue(option.Target, out var cell)) BoardPaint(cell, IsDayStart(cell), option.Overlap ? "overlapOption" : "option");
@@ -450,19 +460,20 @@ public sealed partial class TimetableWindow
         { feedback.Text = error.Message; }
     }
 
-    async Task BoardApply(TimetableSwapOption option)
+    // picker: the trade was chosen in 바꿀 시간 고르기; a lesson it leaves without a time of its own is offered next.
+    async Task BoardApply(TimetableSwapOption option, bool picker = false)
     {
-        if ((BoardExchanges?.Length ?? 0) + option.Exchanges.Length > 12)
-            throw new InvalidOperationException("한 번에 신청할 수 있는 교체는 12쌍까지입니다. 지금까지 바꾼 내용을 먼저 신청하세요.");
-        var slots = boardPlan!.Slots.ToDictionary(s => s.Position, s => s.Lesson);
-        // A lesson carried from another week is not on this board but names the trade all the same.
-        if (boardPick is { } picked) slots.TryAdd(picked.Position, picked.Lesson);
-        string Lesson(TimetablePosition p) => slots.TryGetValue(p, out var l) ? $"{p.Period}교시 {l.Subject}({l.TeacherName})" : p.Period + "교시";
-        string Line(TimetableExchange e) => $"{DayLabel(e.First.Date)} {(slots.TryGetValue(e.First, out var l) ? l.ClassName : "")} {Lesson(e.First)}  ↔  " +
-            (e.Second.Date == e.First.Date ? "" : DayLabel(e.Second.Date) + " ") + Lesson(e.Second);
-        boardMoves.Add(new(option, string.Join("\n", option.Exchanges.Select((e, i) => (i == 0 ? "" : "함께 이동(묶음) · ") + Line(e)))));
+        if ((BoardExchanges?.Length ?? 0) + option.Exchanges.Length > 30)
+            throw new InvalidOperationException("한 번에 신청할 수 있는 교체는 30쌍까지입니다. 지금까지 바꾼 내용을 먼저 신청하세요.");
+        boardMoves.Add(new(option, MoveLabel(option)));
         boardRequestId = null; boardCarry = null;
         await Board();
+        if (picker && (await Unplaced()).Lessons is { Length: > 0 } waiting)
+        {
+            await SwapPicker(waiting[0]);
+            feedback.Text = $"맞바꿨습니다. 같은 시간에 겹친 수업 {waiting.Length}개의 자리를 정해야 합니다. 지금 고르는 수업: {LessonName(waiting[0].Position, waiting[0].Lesson)}. ‘자동으로 정리해 보기’도 쓸 수 있습니다.";
+            return;
+        }
         feedback.Text = BoardTangle() is { } tangle ? "수업을 맞바꿨습니다. " + tangle
             : option.Exchanges.Length > 1 ? $"수업을 맞바꿨습니다. 묶음수업 {option.Exchanges.Length}개 학급이 함께 움직였습니다." : "수업을 맞바꿨습니다. 아래 ‘변경 기록’을 확인한 뒤 신청하세요.";
     }
@@ -473,7 +484,7 @@ public sealed partial class TimetableWindow
         if (boardPlan?.Overlaps is not { Length: > 0 } overlaps) return null;
         var lessons = boardPlan.Slots.ToDictionary(s => s.Position, s => s.Lesson);
         var who = overlaps.Select(p => lessons.TryGetValue(p, out var l) ? $"{l.TeacherName} 선생님 {DayLabel(p.Date)} {p.Period}교시" : "").Where(t => t.Length > 0).Distinct().Take(3);
-        return string.Join(", ", who) + " 수업이 겹칩니다(주황 칸). 겹친 수업 하나를 더 옮기면 신청할 수 있습니다.";
+        return string.Join(", ", who) + " 수업이 겹칩니다(주황 칸). 아래 ‘자리 못 잡은 수업’에서 자리를 정하거나 ‘자동으로 정리해 보기’를 누르면 신청할 수 있습니다.";
     }
 
     // Marks or unmarks one period as impossible to teach: the signed-in teacher's own, or any teacher's for the timetable manager.
@@ -778,6 +789,46 @@ public sealed partial class TimetableWindow
         var moved = boardPlan!.Slots.Single(s => s.Position == option.Target).Lesson;
         if (boardMoves.Count != 1 || moved.Subject != pick.Lesson.Subject || (string)boardCells[option.Target].Tag != "changed") throw new InvalidOperationException("맞바꾼 수업이 표와 변경 기록에 반영되지 않았습니다.");
         capture("timetable-board-changed");
+        // 바꿀 시간 고르기: a lesson's class over every week it may trade with, later weeks' trades lit as well.
+        {
+            var traded = BoardExchanges!.SelectMany(e => new[] { e.First, e.Second }).ToHashSet();
+            var candidates = boardPlan!.Slots.Where(s => s.Mine && string.CompareOrdinal(s.Position.Date, today) >= 0 && !traded.Contains(s.Position))
+                .OrderBy(s => s.Position.Date).ThenBy(s => s.Position.Period).Take(12).ToArray();
+            TimetablePlanSlot? picked = null; TimetableSwapOption[] offered = [];
+            foreach (var mine in candidates)
+            {
+                var local = await BoardEngine() ?? throw new InvalidOperationException("교체 자료(swap-data)를 받지 못했습니다.");
+                offered = local.Options(mine.Position, EngineDates(local, mine.Position));
+                if (offered.Any(o => MondayOf(TimetableDate(o.Target.Date)) > MondayOf(TimetableDate(mine.Position.Date)))) { picked = mine; break; }
+            }
+            if (boardPlan.SwapWeeks is > 0 && picked is null) throw new InvalidOperationException("바꿀 시간 고르기에 다음 주 이후의 교체 후보가 나오지 않습니다.");
+            if (picked is not null)
+            {
+                await SwapPicker(picked); UpdateLayout();
+                var lit = fixedPage.Child is FrameworkElement shown ? ViewTree(shown).OfType<Button>().Count(b => System.Windows.Automation.AutomationProperties.GetName(b).EndsWith("바꾸기", StringComparison.Ordinal) || System.Windows.Automation.AutomationProperties.GetName(b).EndsWith("바꾸면 겹침", StringComparison.Ordinal)) : 0;
+                if (lit != offered.Length) throw new InvalidOperationException($"바꿀 시간 고르기에 후보 {offered.Length}곳 중 {lit}곳만 보입니다.");
+                capture("timetable-picker");
+                // A trade that leaves another teacher with two lessons at once: that lesson waits for a time of its own, and
+                // 자동으로 정리해 보기 finds one.
+                if (offered.FirstOrDefault(o => o.Overlap) is { } tangling)
+                {
+                    var before = boardMoves.Count;
+                    await BoardApply(tangling, picker: true); UpdateLayout();
+                    var waiting = await Unplaced();
+                    if (waiting.Lessons.Length == 0 && !waiting.Stuck) throw new InvalidOperationException("겹친 수업이 ‘자리 못 잡은 수업’에 나오지 않습니다.");
+                    if (boardSubmit is { IsEnabled: true }) throw new InvalidOperationException("겹친 수업이 남았는데 신청할 수 있습니다.");
+                    capture("timetable-picker-unplaced");
+                    if (waiting.Stuck) throw new InvalidOperationException("되돌리는 수밖에 없는 교체(옮긴 수업끼리 겹침)가 후보로 나왔습니다.");
+                    {
+                        await AutoUntangle(); UpdateLayout();
+                        capture("timetable-board-untangled");
+                        if (BoardTangle() is null && boardSubmit is not { IsEnabled: true }) throw new InvalidOperationException("자동 정리 뒤에도 신청할 수 없습니다.");
+                    }
+                    boardMoves.RemoveRange(before, boardMoves.Count - before); await Board(); UpdateLayout();
+                }
+                else await Board();
+            }
+        }
         // A lesson picked in one week and carried to the next with › offers that week's lessons; ✕ lets it go.
         if (boardPlan!.SwapWeeks is > 0)
         {

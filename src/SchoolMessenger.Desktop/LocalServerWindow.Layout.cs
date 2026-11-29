@@ -57,11 +57,11 @@ public sealed partial class LocalServerWindow
         foreach(var service in new[]{"office"})AddCard(navigation,service);
         void Menu(string label,string page,string icon,string? role=null){var button=new Button{Content=NavigationLabel(label,icon),Uid=page,Margin=new Thickness(0,0,0,1)};NavigationState(button,false);System.Windows.Automation.AutomationProperties.SetName(button,label);button.Click+=async(_,_)=>{await OpenAdministration(page,role);};navigation.Children.Add(button);administrationNavigation.Add(button);}
         Group("운영");Menu("운영 현황","resources","AdminOverviewIcon");
-        Group("교직원");Menu("교직원·권한","members","AdminPeopleIcon","office");
+        Group("교직원");Menu("교직원·권한","members","AdminPeopleIcon","office");Menu("조직도","roster","AdminClassIcon","office");
         // Sections hold student accounts, so they sit with the student-parent service they depend on.
 
         Group("학교 설정");Menu("기능 설정","features","AdminSwitchIcon","office");Menu("첨부 용량","attachment-limit","AdminDocIcon","office");Menu("특별실","rooms","AdminRoomIcon","office");Menu("학사일정","calendar","AdminCalendarIcon","office");
-        Group("기록");Menu("오류·의견","feedback","AdminChatIcon");Menu("운영 변경 기록","audit","AdminHistoryIcon","office");
+        Group("기록");Menu("운영 변경 기록","audit","AdminHistoryIcon","office");
         SelectCard(cards.FirstOrDefault(c=>c.Host.Installed)??cards[0]);
     }
     Grid NavigationLabel(string label,string icon)
@@ -142,7 +142,7 @@ public sealed partial class LocalServerWindow
         card.PasswordFields.Children.Add(passwords);var passwordNote=Note("8~128자 · 서버를 처음 만들 때 정합니다.");passwordNote.Margin=new Thickness(0,6,0,0);card.PasswordNote=passwordNote;card.PasswordFields.Children.Add(passwordNote);controls.Children.Add(card.TrialFields);
         Field(card.SimpleFields,"학교 이름",card.School,"학교 이름이나 지역으로 검색해 목록에서 고르세요. 교사 PC의 교내 자동검색 결과와 화면 제목에 학교 이름과 주소가 표시됩니다.");
         card.SchoolPick=new SchoolPicker(card.School);card.SimpleFields.Children.Insert(card.SimpleFields.Children.IndexOf(card.School)+1,card.SchoolPick.Choice);
-        Field(card.SimpleFields,"관리자 아이디",card.AdminUsername,"영문·숫자·._- 3~32자 · 서버를 처음 만들 때 정하고 이후에는 바꿀 수 없습니다.");
+        // No 관리자 아이디 to choose: the server's own account keeps the default name and is not a person of the school.
         var approval=new DockPanel();var choose=new Button{Content="문서 선택",Margin=new Thickness(8,0,0,0)};DockPanel.SetDock(choose,Dock.Right);approval.Children.Add(choose);approval.Children.Add(card.Approval);choose.Click+=(_,_)=>ChooseApproval(card);
         card.SimpleFields.Children.Add(FieldLabel("학교장 승인(내부결재) 문서"));card.SimpleFields.Children.Add(approval);var approvalNote=Note("결재 문서 파일은 이 PC에만 보관하고 지문(해시)으로 학교 검토 기록을 만듭니다. 1년마다 새 승인 문서로 갱신합니다.");approvalNote.Margin=new Thickness(0,6,0,0);approvalNote.FontSize=12;card.SimpleFields.Children.Add(approvalNote);
         var detail=new StackPanel();Field(detail,"서버 데이터 위치",card.SimpleData,"계정·메시지·첨부가 저장됩니다.");Field(detail,"백업 위치",card.Backup,"비워 두면 다른 드라이브를 자동으로 고릅니다. 외장 드라이브를 권장합니다.");

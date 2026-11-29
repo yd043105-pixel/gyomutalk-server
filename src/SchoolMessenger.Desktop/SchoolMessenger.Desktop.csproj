@@ -7,7 +7,7 @@
     <ApplicationIcon>../SchoolMessenger.Shared/Branding/brand_mark.ico</ApplicationIcon>
     <Product>교무톡</Product><Description>학교에서 직접 운영하는 학교 메신저</Description><Company>교무톡 프로젝트</Company>
   </PropertyGroup>
-  <ItemGroup><PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.13" /><PackageReference Include="QRCoder" Version="1.6.0" /></ItemGroup>
+  <ItemGroup><PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.13" /><PackageReference Include="QRCoder" Version="1.6.0" /><PackageReference Include="Anthropic" Version="13.8.0" /></ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../config/update-publisher.json" LogicalName="SchoolMessenger.UpdatePublisher.json" Condition="Exists('../../config/update-publisher.json')" />
     <EmbeddedResource Include="../../config/update-publisher-server.json" LogicalName="SchoolMessenger.ServerUpdatePublisher.json" Condition="Exists('../../config/update-publisher-server.json')" />
@@ -23,6 +23,7 @@
     <Resource Include="../SchoolMessenger.Shared/Branding/brand_mark.ico" Link="Assets/brand_mark.ico" />
     <Resource Include="../SchoolMessenger.Shared/Branding/admin_mark.ico" Link="Assets/admin_mark.ico" />
     <Compile Include="../SchoolMessenger.Contracts/Timetables.cs" Link="Contracts/Timetables.cs" />
+    <Compile Include="../SchoolMessenger.Contracts/SwapEngine.cs" Link="Contracts/SwapEngine.cs" />
     <Compile Include="../SchoolMessenger.Contracts/SchoolDay.cs" Link="Contracts/SchoolDay.cs" />
     <Compile Include="../SchoolMessenger.Contracts/Office.cs" Link="Contracts/Office.cs" />
     <Compile Include="../SchoolMessenger.Contracts/RosterFolders.cs" Link="Contracts/RosterFolders.cs" />

@@ -13,8 +13,6 @@
   "port": 8443,
   "tunnelOnly": false,
   "attachmentBackup": true,
-  "feedbackEmailEnabled": false,
-  "automaticBugReportsEnabled": false,
   "networkIsolationVerified": false,
   "upsInstalledAndTested": false,
   "backupDeviceAndEncryptionVerified": false,

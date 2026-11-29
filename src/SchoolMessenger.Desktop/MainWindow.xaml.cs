@@ -27,6 +27,8 @@ public partial class MainWindow : Window
     RosterFolder[]? rosterFolders; bool rosterOrdered;
     string schoolName="학교";
     bool favoritesOnly, onlineOnly, awayOnly, onlineFirst = true, schoolExpanded = true, refreshing, exiting;
+    // Until the teacher picks a sort, a school that set its org chart order shows that order; one that did not shows who is on first.
+    bool sortChosen;
     int unreadCount, peopleRefreshVersion;
     HubConnection? hub;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(30) };
@@ -40,12 +42,14 @@ public partial class MainWindow : Window
         InitializeComponent(); StatusTone.Watch(StatusLabel);
         CertificatePins.UseFolder(LocalDirectory); Ai.Load(LocalDirectory);
         InitializeActivity();
+        IsVisibleChanged += (_, _) => { if (IsVisible && rosterStale && WindowState != WindowState.Minimized) RenderTree(); };
+        StateChanged += (_, _) => { if (IsVisible && rosterStale && WindowState != WindowState.Minimized) RenderTree(); };
         InitializeNavigation();
         MinHeight = Math.Min(580, SystemParameters.WorkArea.Height - 30);
         Height = Math.Min(820, SystemParameters.WorkArea.Height - 30);
         Directory.CreateDirectory(LocalDirectory);
         savedLogin = new SavedLogin(LocalDirectory);
-        startup = new WindowsStartup(Environment.GetCommandLineArgs().Any(a=>a is "--verify-ui" or "--verify-admin")
+        startup = new WindowsStartup(Environment.GetCommandLineArgs().Any(a=>a is "--verify-ui" or "--verify-admin" or "--verify-idle")
             ? @"Software\YeoyangSchoolMessenger\StartupTests\" + Path.GetFileName(LocalDirectory.TrimEnd(Path.DirectorySeparatorChar)) + Guid.NewGuid().ToString("N")
             : @"Software\Microsoft\Windows\CurrentVersion\Run",Environment.GetCommandLineArgs().Contains("--server-manager")?"YeoyangMessengerServerManager":"YeoyangSchoolMessenger",Environment.GetCommandLineArgs().Contains("--server-manager")?LocalServerWindow.StartupCommand:null);
         AutoStartCheck.IsChecked = AutoStartMenu.IsChecked = startup.Enabled;
@@ -67,13 +71,23 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(ServerAddress.Text) && !Environment.GetCommandLineArgs().Any(x => x.StartsWith("--", StringComparison.Ordinal))) Loaded += async (_, _) => await FindSchoolServer();
         tray = new System.Windows.Forms.NotifyIcon { Icon = Branding.TrayIcon, Text = "교무톡", Visible = true }; Branding.TrayFor(tray);
         var menu = new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add("교무실 열기", null, (_, _) => Dispatcher.Invoke(ShowWindow));
+        menu.Items.Add("교무톡 열기", null, (_, _) => Dispatcher.Invoke(ShowWindow));
         menu.Items.Add("종료", null, (_, _) => Dispatcher.Invoke(CloseApp)); tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => Dispatcher.Invoke(ShowWindow);
         timer.Tick += async (_, _) => await Run(async () =>
         {
             if (Workspace.Visibility != Visibility.Visible) { if (RememberLogin.IsChecked == true) await TryAutomaticLogin(); return; }
             if (Api is null || refreshing) return;
+            // Everything the server changes arrives over the realtime connection. While it is up, the full check is only
+            // a safety net every five minutes; without it the program keeps looking every 30 seconds.
+            if (hub?.State == HubConnectionState.Connected && DateTime.UtcNow - lastFullRefresh < TimeSpan.FromMinutes(5))
+            {
+                // What the server does not announce keeps its 30 seconds: a new 교체 요청 for the timetable staff (one request,
+                // and only for them) and an open timetable window, so a timetable being looked at or changed stays current.
+                await RemindSwaps();
+                foreach (var window in SessionWindows.OfType<TimetableWindow>().ToArray()) await window.Refresh();
+                return;
+            }
             await Api.RefreshSession();
             if (Api.Session?.User is null) { await Disconnect(); LoginMessage("로그인 만료. 다시 로그인하세요."); return; }
             await Refresh();
@@ -83,6 +97,7 @@ public partial class MainWindow : Window
         {
             if(Environment.GetCommandLineArgs().Contains("--verify-admin")){await VerifyAdministratorUi();return;}
             if (Environment.GetCommandLineArgs().Contains("--verify-ui")) { await VerifyUi(); return; }
+            if (Environment.GetCommandLineArgs().Contains("--verify-idle")) { await VerifyIdle(); return; }
             if (startup.Enabled) { try { startup.SetEnabled(true); } catch (Exception error) { LoginMessage("자동 실행 설정을 갱신하지 못했습니다: " + error.Message); } }
             if (RememberLogin.IsChecked == true) { await TryAutomaticLogin(); if (savedLogin.Exists) timer.Start(); }
         };
@@ -213,10 +228,14 @@ public partial class MainWindow : Window
         if (Api is null) return;
         if (hub is not null) await hub.DisposeAsync();
         hub = new HubConnectionBuilder().WithUrl(new Uri(Api.Address, "hub"), o => { o.Cookies = Api.Cookies; CertificatePins.Apply(o, Api.Address); }).WithAutomaticReconnect().Build();
-        hub.On<string>("NewMessage", async id => await Dispatcher.InvokeAsync(() => Run(async () => { var fresh = knownIncoming.Add(id); await Refresh(); if (fresh) await NotifyUnread("message", null); })).Task.Unwrap());
-        hub.On<string>("MessageRecalled", async id => await Dispatcher.InvokeAsync(() => Run(async()=>{Archive.Remove(id);await Refresh();})).Task.Unwrap());
-        hub.On<string>("ReadChanged", async _ => await Dispatcher.InvokeAsync(() => Run(RefreshWindows)).Task.Unwrap());
-        hub.On("PresenceChanged", async () => await Dispatcher.InvokeAsync(() => Run(RefreshPeople)).Task.Unwrap());
+        hub.On<string>("NewMessage", async id => await Dispatcher.InvokeAsync(() => Run(async () => { var fresh = knownIncoming.Add(id); await RefreshMessages(); if (fresh) await NotifyUnread("message", null); })).Task.Unwrap());
+        hub.On<string>("MessageRecalled", async id => await Dispatcher.InvokeAsync(() => Run(async()=>{Archive.Remove(id);await RefreshMessages();})).Task.Unwrap());
+        // A notice to everyone is read by many people within minutes, and people come and go all day: such changes are
+        // gathered for a few seconds and shown at once, instead of reloading for each one.
+        hub.On<string>("ReadChanged", _ => { Dispatcher.InvokeAsync(() => Gather("read", RefreshWindows)); return Task.CompletedTask; });
+        // A file handed in or taken back: the 할 일 and 제출 현황 windows that are open.
+        hub.On<string>("SubmissionChanged", _ => { Dispatcher.InvokeAsync(() => Gather("read", RefreshWindows)); return Task.CompletedTask; });
+        hub.On("PresenceChanged", () => { Dispatcher.InvokeAsync(() => Gather("people", RefreshPeople)); return Task.CompletedTask; });
         hub.On<string>("ChatChanged", id => Dispatcher.InvokeAsync(() => Run(async () => { ChatChanged?.Invoke(id); if (Feature("chat")) await NotifyChat(id); })).Task.Unwrap());
         hub.On<string>("SurveyChanged", id => Dispatcher.InvokeAsync(() => Run(async () => { SurveyChanged?.Invoke(id); if (Feature("survey")) await NotifySurvey(id); })).Task.Unwrap());
         hub.On("FeaturesChanged",()=>Dispatcher.InvokeAsync(()=>Run(RefreshFeatures)).Task.Unwrap());
@@ -228,10 +247,39 @@ public partial class MainWindow : Window
         try { await hub.StartAsync(); sentAway=null;await SynchronizeActivity();ConnectionLabel.Text = "학교 서버 연결됨"; }
         catch { ConnectionLabel.Text = "실시간 알림 연결 실패 · 수신 확인 30초"; }
     }
+    DateTime lastFullRefresh;
+    readonly HashSet<string> gathering = [];
+    async void Gather(string kind, Func<Task> work)
+    {
+        if (!gathering.Add(kind)) return;
+        await Task.Delay(TimeSpan.FromSeconds(3)); gathering.Remove(kind);
+        await Run(work);
+    }
+    // A new or recalled message: the message lists and counts, not the whole program.
+    async Task RefreshMessages()
+    {
+        if (Api is null) return;
+        if (refreshing) { messagesPending = true; return; }
+        refreshing = true;
+        try
+        {
+            do
+            {
+                messagesPending = false;
+                await Archive.Synchronize(); await UpdateUnread();
+                var incoming = await Api.Get<MessageItem[]>("api/messages?box=received");
+                foreach (var message in incoming) knownIncoming.Add(message.Id);
+                await RefreshWindows();
+            } while (messagesPending);
+        }
+        finally { refreshing = false; }
+    }
+    bool messagesPending;
     async Task Refresh()
     {
         if (Api is null || refreshing) return;
         refreshing = true;
+        lastFullRefresh = DateTime.UtcNow;
         try
         {
             await Archive.Synchronize();
@@ -272,9 +320,27 @@ public partial class MainWindow : Window
         var foldersTask = ReadRosterFolders();
         await Task.WhenAll(peopleTask, foldersTask);
         if (api != Api || version != peopleRefreshVersion) return;
-        people = await peopleTask;
-        (rosterFolders, rosterOrdered) = await foldersTask; SortButton.Content = onlineFirst ? (rosterOrdered ? "지정순 ↕" : "이름순 ↕") : "접속순 ↕";
-        selectedPeople.IntersectWith(people.Select(p => p.Id)); RenderTree(); UpdateRosterHint();
+        var fresh = await peopleTask; var (folders, ordered) = await foldersTask;
+        var sameFolders = ordered == rosterOrdered && JsonSerializer.Serialize(folders) == JsonSerializer.Serialize(rosterFolders);
+        var same = sameFolders && fresh.SequenceEqual(people);
+        // Someone going away or coming back changes only that person's mark (and place, when 접속순), unless the list is filtered by it.
+        var presenceOnly = !same && sameFolders && !rosterStale && !onlineOnly && !awayOnly && fresh.Length == people.Length
+            && fresh.Zip(people).All(pair => pair.First == pair.Second with { Online = pair.First.Online, Away = pair.First.Away, Mobile = pair.First.Mobile });
+        var changed = presenceOnly ? fresh.Where((person, i) => person != people[i]).ToDictionary(person => person.Id) : null;
+        people = fresh; (rosterFolders, rosterOrdered) = (folders, ordered); if (!sortChosen) onlineFirst = !rosterOrdered; SortButton.Content = onlineFirst ? (rosterOrdered ? "지정순 ↕" : "이름순 ↕") : "접속순 ↕";
+        selectedPeople.IntersectWith(people.Select(p => p.Id)); UpdateRosterHint();
+        if (same && !rosterStale) return;
+        if (changed is not null && IsVisible)
+        {
+            var moved = new HashSet<ItemsControl>();
+            foreach (var row in PersonRows(OrganizationTree).ToArray())
+                if (changed.TryGetValue(((Person)row.Tag).Id, out var now)) { ShowPresence(row, now); if (ItemsControl.ItemsControlFromItemContainer(row) is { } parent) moved.Add(parent); }
+            if (onlineFirst) foreach (var parent in moved) Reorder(parent);
+            return;
+        }
+        // Left in the tray or minimised, the 조직도 is drawn when the window is shown again.
+        if (!IsVisible || WindowState == WindowState.Minimized) { rosterStale = true; return; }
+        RenderTree();
 
         async Task<(RosterFolder[]?, bool)> ReadRosterFolders()
         {
@@ -304,14 +370,16 @@ public partial class MainWindow : Window
         finally { syncingRosterChecks = false; }
         UpdateSelectionHint();
     }
+    bool rosterStale = true;
     void RenderTree()
     {
+        treeBuilds++; rosterStale = false;
         if (OrganizationTree is null || PeopleSearch is null) return;
         var selected = (OrganizationTree.SelectedItem as TreeViewItem)?.Tag as Person;
         void Remember(ItemsControl parent) { foreach (var row in parent.Items.OfType<TreeViewItem>()) { if (row.Tag is string key) { if (key == "school") schoolExpanded = row.IsExpanded; else if (row.IsExpanded) collapsedGroups.Remove(key); else collapsedGroups.Add(key); } Remember(row); } }
         Remember(OrganizationTree);
         OrganizationTree.Items.Clear();
-        personChecks.Clear(); groupChecks.Clear();
+        personChecks.Clear(); groupChecks.Clear(); rowOrder.Clear();
         var query = PeopleSearch.Text.Trim();
         var filtered = people.Where(p =>
             (!favoritesOnly || Favorites.Contains(p.Id)) && (!onlineOnly || p.Available) && (!awayOnly || p.Online && p.Away))
@@ -360,34 +428,65 @@ public partial class MainWindow : Window
                 var role = string.Join(" · ", new[] { person.Position, person.Department }.Where(t => t.Length > 0).Distinct());
                 if (CompactRoster)
                 {
-                    var dot = Avatar.Dot(person.Online, person.Away, person.Mobile); dot.VerticalAlignment = VerticalAlignment.Center; dot.Margin = new Thickness(4, 0, 8, 0); dot.ToolTip = person.Presence;
-                    Grid.SetColumn(dot, 1); panel.Children.Add(dot);
                     var line = new TextBlock { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = role.Length > 0 ? person.Name + " · " + role : person.Name };
                     var nameRun = new System.Windows.Documents.Run(person.Name + (Favorites.Contains(person.Id) ? " ★" : "")) { FontWeight = FontWeights.SemiBold }; nameRun.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Ink"); line.Inlines.Add(nameRun);
+                    if (Homeroom(person) is { } compactClass) line.Inlines.Add(compactClass);
                     if (role.Length > 0) { var roleRun = new System.Windows.Documents.Run("  " + role) { FontSize = 11 }; roleRun.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Faint"); line.Inlines.Add(roleRun); }
                     Grid.SetColumn(line, 2); panel.Children.Add(line);
                 }
                 else
                 {
-                var status = Avatar.WithPresence(person.Name, 32, null, person.Online, person.Away, person.Mobile, person.Presence); status.Margin = new Thickness(6, 0, 10, 0);
-                Grid.SetColumn(status,1);panel.Children.Add(status);
                 var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                var name = new TextBlock { Text = person.Name + (Favorites.Contains(person.Id) ? " ★" : ""), FontSize = 13, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+                var name = new TextBlock { FontSize = 13, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+                name.Inlines.Add(new System.Windows.Documents.Run(person.Name + (Favorites.Contains(person.Id) ? " ★" : ""))); if (Homeroom(person) is { } homeroom) name.Inlines.Add(homeroom);
                 name.SetResourceReference(TextBlock.ForegroundProperty, "Ink"); names.Children.Add(name);
                 var position = new TextBlock { Text = role, FontSize = 11, Margin = new Thickness(0, 1, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = role, Visibility = role.Length > 0 ? Visibility.Visible : Visibility.Collapsed };
                 position.SetResourceReference(TextBlock.ForegroundProperty, "Faint"); names.Children.Add(position);
                 Grid.SetColumn(names, 2); panel.Children.Add(names);
                 }
-                if (person.Online && person.Away || !person.Online && person.Mobile)
-                {
-                    var state = new TextBlock { Text = person.Presence, FontSize = 11, FontWeight = FontWeights.SemiBold, Margin = new Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
-                    state.SetResourceReference(TextBlock.ForegroundProperty, person.Away ? "Warning" : "Blue"); Grid.SetColumn(state, 3); panel.Children.Add(state);
-                }
-                var contact = new TreeViewItem { Header = panel, Tag = person, ContextMenu = PersonMenu(person) }; System.Windows.Automation.AutomationProperties.SetName(contact, person.Label + " · " + person.Presence);
-                contact.PreviewMouseRightButtonDown += (_, _) => contact.IsSelected = true;
+                var contact = new TreeViewItem { Header = panel }; ShowPresence(contact, person); rowOrder[contact] = (rosterOrdered ? Array.IndexOf(group.DirectIds, person.Id) : 0, person.Name);
+                contact.PreviewMouseRightButtonDown += (_, _) => contact.IsSelected = true; contact.ContextMenuOpening += (_, _) => ((PersonRowMenu)contact.ContextMenu).Build();
                 contact.MouseDoubleClick += async (_, e) => { if (e.ChangedButton != MouseButton.Left) return; e.Handled = true; await WriteMessage(person.Id); };
                 row.Items.Add(contact); if (selected?.Id == person.Id) contact.IsSelected = true;
             }
+        }
+    }
+    // The parts of a person's row that follow their presence: the mark, the 자리비움 word, the name read aloud and the menu.
+    void ShowPresence(TreeViewItem contact, Person person)
+    {
+        var panel = (Grid)contact.Header;
+        foreach (var old in panel.Children.OfType<FrameworkElement>().Where(e => Equals(e.Tag, "presence")).ToArray()) panel.Children.Remove(old);
+        FrameworkElement mark;
+        if (CompactRoster) { var dot = Avatar.Dot(person.Online, person.Away, person.Mobile); dot.VerticalAlignment = VerticalAlignment.Center; dot.Margin = new Thickness(4, 0, 8, 0); dot.ToolTip = person.Presence; mark = dot; }
+        else { var status = Avatar.WithPresence(person.Name, 32, null, person.Online, person.Away, person.Mobile, person.Presence); status.Margin = new Thickness(6, 0, 10, 0); mark = status; }
+        mark.Tag = "presence"; Grid.SetColumn(mark, 1); panel.Children.Add(mark);
+        if (person.Online && person.Away || !person.Online && person.Mobile)
+        {
+            var state = new TextBlock { Text = person.Presence, FontSize = 11, FontWeight = FontWeights.SemiBold, Margin = new Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center, Tag = "presence" };
+            state.SetResourceReference(TextBlock.ForegroundProperty, person.Away ? "Warning" : "Blue"); Grid.SetColumn(state, 3); panel.Children.Add(state);
+        }
+        contact.Tag = person; contact.ContextMenu = new PersonRowMenu(menu => PersonMenu(person, menu));
+        System.Windows.Automation.AutomationProperties.SetName(contact, person.Label + " · " + person.Presence);
+    }
+    // 접속순: online first, then 휴대폰, 자리비움, offline; the same order RenderTree uses.
+    static int PresenceRank(Person p) => p.Online ? (p.Away ? 2 : 0) : p.Mobile ? 1 : 3;
+    readonly Dictionary<TreeViewItem, (int Index, string Name)> rowOrder = new();
+    void Reorder(ItemsControl parent)
+    {
+        var rows = parent.Items.OfType<TreeViewItem>().Where(r => r.Tag is Person && rowOrder.ContainsKey(r)).ToList();
+        var sorted = rows.OrderBy(r => PresenceRank((Person)r.Tag)).ThenBy(r => rowOrder[r].Index).ThenBy(r => rowOrder[r].Name).ToList();
+        if (rows.SequenceEqual(sorted)) return;
+        var selected = rows.FirstOrDefault(r => r.IsSelected);
+        foreach (var row in rows) parent.Items.Remove(row);
+        foreach (var row in sorted) parent.Items.Add(row);
+        if (selected is not null) selected.IsSelected = true;
+    }
+    static System.Collections.Generic.IEnumerable<TreeViewItem> PersonRows(ItemsControl parent)
+    {
+        foreach (var row in parent.Items.OfType<TreeViewItem>())
+        {
+            if (row.Tag is Person) yield return row;
+            foreach (var below in PersonRows(row)) yield return below;
         }
     }
     TreeViewItem GroupRow(string label, string key, string[] ids, bool expanded)
@@ -404,9 +503,16 @@ public partial class MainWindow : Window
         groupChecks.Add((check, ids));
         var row = new TreeViewItem { Header = check, Tag = key, IsExpanded = expanded }; System.Windows.Automation.AutomationProperties.SetName(row, (string)check.Content); return row;
     }
-    internal ContextMenu PersonMenu(Person person)
+    // A homeroom teacher's class after the name, small and grey: 김교사 (3-1).
+    static System.Windows.Documents.Run? Homeroom(Person person)
     {
-        var menu = new ContextMenu();
+        if (person.Homeroom.Length == 0) return null;
+        var run = new System.Windows.Documents.Run(" (" + person.Homeroom + ")") { FontSize = 11, FontWeight = FontWeights.Normal };
+        run.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Faint"); return run;
+    }
+    internal ContextMenu PersonMenu(Person person, ContextMenu? into = null)
+    {
+        var menu = into ?? new ContextMenu(); menu.Items.Clear();
         menu.Items.Add(new MenuItem { Header = person.Presence, IsEnabled = false });
         menu.Items.Add(new Separator());
         void Add(string text, RoutedEventHandler action) { var key = text.StartsWith("메시지 보내기") ? "MailIcon" : text.StartsWith("파일") ? "FileIcon" : text.StartsWith("채팅") ? "ChatIcon" : text.StartsWith("설문") ? "SurveyIcon" : text.StartsWith("원격") ? "RemoteIcon" : text.StartsWith("주고받은") ? "HistoryIcon" : text.StartsWith("사용자") ? "UserIcon" : "StarIcon"; var icon = new System.Windows.Shapes.Path { Data = (Geometry)FindResource(key), StrokeThickness = 1.5, Stretch = Stretch.Uniform, Width = 15, Height = 15 }; icon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "Blue"); var item = new MenuItem { Header = text, Icon = icon }; item.Click += action; menu.Items.Add(item); }
@@ -416,7 +522,8 @@ public partial class MainWindow : Window
             else await WriteMessage(recipients: selectedPeople.ToArray());
         });
         var send = (MenuItem)menu.Items[2];
-        menu.Opened += (_, _) => send.Header = selectedPeople.Count == 0 ? "메시지 보내기" : $"메시지 보내기 · 선택 {selectedPeople.Count}명";
+        void Heading() => send.Header = selectedPeople.Count == 0 ? "메시지 보내기" : $"메시지 보내기 · 선택 {selectedPeople.Count}명";
+        Heading(); menu.Opened += (_, _) => Heading();
         Add("파일 보내기", async (_, _) => await WriteMessage(person.Id, filesOnly: true));
         if (Feature("chat")) Add("채팅하기", (_, _) => OpenChat([person.Id]));
         if (Feature("survey")) Add("설문 보내기", (_, _) => OpenSurvey([person.Id]));
@@ -427,14 +534,14 @@ public partial class MainWindow : Window
         }
         menu.Items.Add(new Separator());
         Add("주고받은 메시지", (_, _) => OpenMailbox("conversation", person));
-        Add("사용자 정보", (_, _) => Notice.Show(this, $"이름: {person.Name}\n부서: {person.Department}\n직책: {person.Position}\n상태: {person.Presence}", "사용자 정보", MessageBoxButton.OK, MessageBoxImage.Information));
+        Add("사용자 정보", (_, _) => Notice.Show(this, $"이름: {person.Name}\n부서: {person.Department}\n직책: {person.Position}\n" + (person.Homeroom.Length > 0 ? $"담임 학반: {person.Homeroom}\n" : "") + $"상태: {person.Presence}", "사용자 정보", MessageBoxButton.OK, MessageBoxImage.Information));
         menu.Items.Add(new Separator());
         Add(Favorites.Contains(person.Id) ? "즐겨찾기 해제" : "즐겨찾기 추가", (_, _) => { if (!Favorites.Add(person.Id)) Favorites.Remove(person.Id); SavePreferences(); RenderTree(); });
         return menu;
     }
     async Task Run(Func<Task> action) { try { await action(); } catch (Exception error) { StatusLabel.Text = error.Message; } }
     void SearchPeople(object sender, TextChangedEventArgs e) => RenderTree();
-    void ToggleSort(object sender, RoutedEventArgs e) { onlineFirst = !onlineFirst; SortButton.Content = onlineFirst ? (rosterOrdered ? "지정순 ↕" : "이름순 ↕") : "접속순 ↕"; var plain = rosterOrdered ? "관리자가 정한 순서" : "이름순"; SortButton.ToolTip = onlineFirst ? "현재 접속자 우선 · 클릭하면 " + plain : "현재 " + plain + " · 클릭하면 접속자 우선"; RenderTree(); }
+    void ToggleSort(object sender, RoutedEventArgs e) { sortChosen = true; onlineFirst = !onlineFirst; SortButton.Content = onlineFirst ? (rosterOrdered ? "지정순 ↕" : "이름순 ↕") : "접속순 ↕"; var plain = rosterOrdered ? "관리자가 정한 순서" : "이름순"; SortButton.ToolTip = onlineFirst ? "현재 접속자 우선 · 클릭하면 " + plain : "현재 " + plain + " · 클릭하면 접속자 우선"; RenderTree(); }
     void FilterAll(object sender, RoutedEventArgs e) { onlineOnly = awayOnly = false; UpdateFilters(); }
     void FilterOnline(object sender, RoutedEventArgs e) { onlineOnly = true;awayOnly=false; UpdateFilters(); }
     void FilterAway(object sender,RoutedEventArgs e){awayOnly=true;onlineOnly=false;UpdateFilters();}
@@ -476,13 +583,6 @@ public partial class MainWindow : Window
     }
     void OpenCourseClick(object sender,RoutedEventArgs e){if(Api is not null&&CourseButton.IsVisible)new CourseWindow(this).Show();}
     void OpenOfficeClick(object sender,RoutedEventArgs e){if(Api is not null&&(Feature("calendar")||Feature("rooms")))new OfficeWindow(this).Show();}
-    // There are no terms to agree to: the school runs this for its own staff. This says what is kept and who looks after it.
-    void OpenPrivacyNotice(object sender,RoutedEventArgs e)=>Notice.Show(this,string.Join("\n\n",
-        schoolName+" 교무톡은 학교가 직접 운영하는 교직원 전용 메신저입니다.",
-        "자료는 학교 서버 PC와 선생님 PC에만 저장합니다. 프로그램 업데이트 확인(GitHub)과 학교가 설정한 오류 신고 메일 말고는 학교 밖으로 보내지 않습니다.",
-        "저장하는 것은 이름·부서·직책·로그인 기록과 교무톡에서 쓰신 메시지·첨부·채팅·설문·할 일·일정·예약입니다. 주민등록번호는 받지 않습니다.",
-        "메시지 본문은 전달된 뒤 서버에서 지우고(전달하지 못한 것은 최대 30일), 첨부파일은 30일 뒤 지웁니다.",
-        "관리는 학교 정보관리자 선생님이 맡습니다. 내 정보를 보거나 고치거나 지우려면 설정의 ‘개인정보 열람·정정·삭제 요청’을 쓰거나 정보관리자 선생님께 말씀하세요."),"개인정보 안내");
     void ChangePassword(object sender, RoutedEventArgs e)=>ShowPasswordChange();
     void ShowPasswordChange(bool required=false)
     {
@@ -512,7 +612,7 @@ public partial class MainWindow : Window
         if (remote is not null) { await remote.DisposeAsync(); remote = null; }
         timer.Stop(); activityTimer.Stop();sentAway=null; toast?.Close(); chatSeen.Clear(); knownSurveys.Clear(); CloseSessionWindows();
         if (hub is not null) { await hub.DisposeAsync(); hub = null; } Api?.Dispose(); Api = null;
-        OrganizationTree.Items.Clear(); people = []; rosterFolders = null; selectedPeople.Clear(); Workspace.Visibility = Visibility.Collapsed; LoginPanel.Visibility = Visibility.Visible;
+        OrganizationTree.Items.Clear(); people = []; rosterFolders = null; rosterStale = true; selectedPeople.Clear(); Workspace.Visibility = Visibility.Collapsed; LoginPanel.Visibility = Visibility.Visible;
         TimetableButton.Visibility=Visibility.Collapsed;featuresOff=[];ShowFeatures();
     }
     internal void ShowWindow() { Show(); WindowState = WindowState.Normal; Activate(); }
@@ -726,3 +826,11 @@ public partial class MainWindow : Window
     }
 }
 record Preferences(string ServerAddress, string Username, bool Quiet, string[] Favorites, bool DoNotDisturb = false, bool AutoLogin = false, string ThemeId = "blue", bool Glass = true,int IdleMinutes=5,string SchoolName="",string SchoolAddress="",string[]? MutedRooms=null,bool CompactRoster=false);
+// A person's right-click menu in the 조직도, made when it is first opened: built for every row at every redraw, the
+// menus cost more than the rows themselves.
+sealed class PersonRowMenu(Action<ContextMenu> build) : ContextMenu
+{
+    bool built;
+    public void Build() { if (built) return; built = true; build(this); }
+    protected override void OnOpened(RoutedEventArgs e) { Build(); base.OnOpened(e); }
+}

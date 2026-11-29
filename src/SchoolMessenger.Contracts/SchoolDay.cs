@@ -32,6 +32,16 @@ public static class SchoolDay
         if(grade is <1 or >3)return false;
         var a=DateTimeOffset.FromUnixTimeMilliseconds(start).ToOffset(KoreaOffset);var b=DateTimeOffset.FromUnixTimeMilliseconds(end).ToOffset(KoreaOffset);
         if(a.Date!=b.Date||a.Second!=0||b.Second!=0||a.Millisecond!=0||b.Millisecond!=0)return false;
-        var periods=Lessons(grade,7);return start<end&&periods.Any(p=>p.Start==a.ToString("HH:mm"))&&periods.Any(p=>p.End==b.ToString("HH:mm"));
+        var periods=Lessons(grade,7);return start<end&&(periods.Any(p=>p.Start==a.ToString("HH:mm"))&&periods.Any(p=>p.End==b.ToString("HH:mm"))||Night(a,b));
+    }
+    // After the last lesson (7교시 ends 16:40 in every grade) a room is booked by the clock, in 10-minute steps until 23:50.
+    public const string NightFrom="16:40",NightUntil="23:50";
+    public static bool Night(DateTimeOffset a,DateTimeOffset b)=>a.Minute%10==0&&b.Minute%10==0&&a<b&&
+        string.CompareOrdinal(a.ToString("HH:mm"),NightFrom)>=0&&string.CompareOrdinal(b.ToString("HH:mm"),NightUntil)<=0;
+    public static bool IsNight(long start)=>string.CompareOrdinal(DateTimeOffset.FromUnixTimeMilliseconds(start).ToOffset(KoreaOffset).ToString("HH:mm"),NightFrom)>=0;
+    public static string[] NightTimes()
+    {
+        var list=new List<string>();for(var t=TimeSpan.ParseExact(NightFrom,@"hh\:mm",CultureInfo.InvariantCulture);t<=TimeSpan.ParseExact(NightUntil,@"hh\:mm",CultureInfo.InvariantCulture);t+=TimeSpan.FromMinutes(10))list.Add(t.ToString(@"hh\:mm"));
+        return list.ToArray();
     }
 }

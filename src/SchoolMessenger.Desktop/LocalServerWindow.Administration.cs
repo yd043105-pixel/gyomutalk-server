@@ -45,12 +45,12 @@ public sealed partial class LocalServerWindow
     }
     internal void ShowServerControls()=>SelectCard(cards.First(c=>c.Service==activeService));
     internal void ShowServer(string service)=>SelectCard(cards.First(c=>c.Service==service));
-    async Task<bool> SignInAdministrator(string service,string address,string username,string password,int expectedRevision)
+    async Task<bool> SignInAdministrator(string service,string address,string username,string password,int expectedRevision,string? localKey=null)
     {
         if(signingIn)return false;signingIn=true;Api? candidate=null;
         try
         {
-            candidate=new Api(address);await candidate.Login(username,password,false);
+            candidate=new Api(address);if(localKey is not null)await candidate.LocalAdmin(localKey);else await candidate.Login(username,password,false);
             // This endpoint verifies administrator authority on both distinct services.
             // Announcement accounts use a different role model from office accounts.
             await candidate.Get<JsonElement>("api/admin/server-resources");
@@ -115,10 +115,10 @@ public sealed partial class LocalServerWindow
             Window controller=page switch
             {
                 "members"=>new OfficeWindow(this,source,true,"staff"),
+                "roster"=>new OfficeWindow(this,source,true,"roster"),
                 "rooms"=>new OfficeWindow(this,source,true,"rooms"),
                 "calendar"=>new OfficeWindow(this,source,true,"calendar"),
                 "audit"=>new OfficeWindow(this,source,true,"audit"),
-                "feedback"=>new FeedbackWindow(this,source,true),
                 _=>new ServerManagementWindow(this,source,role=="office")
             };
             var view=(FrameworkElement)controller.Content;controller.Content=null;view.Resources=controller.Resources;
@@ -173,7 +173,7 @@ public sealed partial class LocalServerWindow
         ("calendar","학사일정","학교 일정 달력."),
         ("rooms","특별실 예약","특별실 예약 표. 특별실 목록은 왼쪽 ‘특별실’에서 관리합니다."),
         ("remote","원격 지원","다른 교직원의 PC 화면을 함께 보며 돕는 원격 지원."),
-        ("ai","AI 글 다듬기","선생님이 자기 ChatGPT 계정이나 OpenRouter·Google AI Studio 열쇠를 PC에 연결해 메시지 초안을 다듬는 기능. 글은 그 선생님이 고른 AI 회사로 전송되고, 학교 서버는 열쇠를 받지 않습니다."),
+        ("ai","AI 글 다듬기","선생님이 자기 ChatGPT 계정(Codex 포함)이나 Google AI Studio·Claude·OpenRouter 열쇠를 PC에 연결해 메시지 초안을 다듬는 기능. 글은 그 선생님이 고른 AI 회사로 전송되고, 학교 서버는 열쇠를 받지 않습니다."),
         ("courses","수강신청","학생 개별 링크로 선택과목을 받는 기능. ‘교육과정 담당’ 권한을 받은 선생님에게만 보이고, 학생 화면은 학교가 만든 구글 계정에서 열립니다."),
     ];
     async Task ShowFeatures(Api source,int revision)
@@ -219,27 +219,36 @@ public sealed partial class LocalServerWindow
         var address=new TextBox{Text=local&&card.Mode.SelectedIndex==0?(service=="office"?"http://localhost:5080":"http://localhost:5081"):local&&Simple(card)?"https://localhost:"+SimpleOperation.Port(service):"",MinWidth=360,ToolTip="학교에서 안내한 해당 서버의 HTTPS 주소"};
         var addressField=Field("서버 주소",address);
         // The server on this PC needs no address typing; another server's address stays one click away.
+        Button? other=null;DockPanel? here=null;
         if(local&&address.Text.Length>0)
         {
             addressField.Visibility=Visibility.Collapsed;
-            var here=new DockPanel{Margin=new Thickness(0,0,0,14)};var other=new Button{Content="다른 서버 주소 입력",FontSize=13};other.SetResourceReference(StyleProperty,"SubtleButton");DockPanel.SetDock(other,Dock.Right);here.Children.Add(other);
+            here=new DockPanel{Margin=new Thickness(0,0,0,14)};other=new Button{Content="다른 서버 주소 입력",FontSize=13};other.SetResourceReference(StyleProperty,"SubtleButton");DockPanel.SetDock(other,Dock.Right);here.Children.Add(other);
             var where=AdminUi.Label("이 PC에서 실행 중인 "+RoleName(service)+" 서버","Ink",14,true);where.VerticalAlignment=VerticalAlignment.Center;here.Children.Add(where);content.Children.Add(here);
-            other.Click+=(_,_)=>{here.Visibility=Visibility.Collapsed;addressField.Visibility=Visibility.Visible;address.Focus();};
         }
-        var username=new TextBox{Text=local&&Simple(card)&&card.AdminUsername.Text.Trim().Length>0?card.AdminUsername.Text.Trim():"admin"};Field("관리자 아이디",username);
-        var password=new PasswordBox{MinHeight=38};Field("관리자 비밀번호",password);
+        // The server on this PC is opened with the key it keeps in its data folder: no account, no password. Another
+        // server is opened with a teacher account that its server program made an administrator.
+        var keyFile=Path.Combine(DataPath(card),"local-admin.key");var keyed=local&&address.Text.Length>0&&File.Exists(keyFile);
+        var username=new TextBox();var nameField=Field("관리자로 지정된 교사의 로그인 이름",username);
+        var password=new PasswordBox{MinHeight=38};var passwordField=Field("비밀번호",password);
         var actions=new StackPanel{Orientation=Orientation.Horizontal};
-        var login=new Button{Content="관리자 로그인",MinWidth=140,IsDefault=true};login.SetResourceReference(StyleProperty,"PrimaryButton");actions.Children.Add(login);
-        var status=Note(message??"비밀번호와 로그인 정보는 파일에 저장하지 않습니다.");status.VerticalAlignment=VerticalAlignment.Center;status.Margin=new Thickness(12,0,0,0);actions.Children.Add(status);content.Children.Add(actions);
-        password.Loaded+=(_,_)=>password.Focus();
-        login.Click+=async(_,_)=>
+        var login=new Button{MinWidth=140,IsDefault=true};login.SetResourceReference(StyleProperty,"PrimaryButton");actions.Children.Add(login);
+        var status=Note("");status.VerticalAlignment=VerticalAlignment.Center;status.Margin=new Thickness(12,0,0,0);actions.Children.Add(status);content.Children.Add(actions);
+        void Show(){nameField.Visibility=passwordField.Visibility=keyed?Visibility.Collapsed:Visibility.Visible;login.Content=keyed?"관리자 화면 열기":"관리자 로그인";status.Text=message??(keyed?"이 PC의 서버는 따로 로그인하지 않고 엽니다.":"비밀번호와 로그인 정보는 파일에 저장하지 않습니다.");}
+        Show();
+        if(other is not null&&here is not null)other.Click+=(_,_)=>{here.Visibility=Visibility.Collapsed;addressField.Visibility=Visibility.Visible;keyed=false;Show();address.Focus();};
+        async Task Open()
         {
             login.IsEnabled=false;
-            try{if(await SignInAdministrator(service,address.Text,username.Text,password.Password,revision))await OpenAdministration(page,service);}
-            catch(Exception e){status.Text=e.Message;}
+            try{var key=keyed?(await File.ReadAllTextAsync(keyFile)).Trim():null;if(await SignInAdministrator(service,address.Text,username.Text,password.Password,revision,key))await OpenAdministration(page,service);}
+            catch(Exception e){status.Text=e is IOException or UnauthorizedAccessException?"서버 데이터 폴더의 관리자 열쇠를 읽지 못했습니다. 이 프로그램을 서버를 설치한 Windows 계정으로 실행하세요.":e.Message;}
             finally{password.Clear();login.IsEnabled=true;}
-        };
-        ShowPage(RoleName(service)+" 관리자 로그인","구성원과 학교 설정을 바꾸려면 이 서버의 관리자 계정으로 로그인하세요.",Surface(content),
-            Note("서버가 꺼져 있다면 왼쪽 서버 메뉴에서 먼저 시작하세요. 최초 서버 비밀번호는 교사의 초기 비밀번호와 다릅니다."));
+        }
+        password.Loaded+=(_,_)=>{if(!keyed)password.Focus();};
+        login.Click+=async(_,_)=>await Open();
+        // Coming here on its own (not after signing out), the server on this PC opens straight away.
+        if(keyed&&message is null)content.Loaded+=async(_,_)=>{if(login.IsEnabled)await Open();};
+        ShowPage(RoleName(service)+" 관리",keyed?"이 PC에서 실행 중인 서버의 구성원과 학교 설정을 관리합니다.":"다른 서버는 그 서버의 관리자 프로그램에서 관리자로 지정한 교사 계정으로 로그인하세요.",Surface(content),
+            Note("서버가 꺼져 있다면 왼쪽 서버 메뉴에서 먼저 시작하세요."));
     }
 }

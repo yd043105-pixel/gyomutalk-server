@@ -23,15 +23,14 @@ public sealed partial class OfficeWindow
         var folders = snapshot.Folders.Select(folder => snapshot.Ordered ? folder : folder with { MemberIds = folder.MemberIds.OrderBy(id => labels.GetValueOrDefault(id, "")).ToArray() }).ToDictionary(folder => folder.Id);
         var order = (snapshot.Ordered ? snapshot.Folders.AsEnumerable() : snapshot.Folders.OrderBy(folder => folder.Name)).Select(folder => folder.Id).ToList();
         string? selected = null;
-        Page(false);
+        Page(false); Mark("roster");
         var save = new Button { Content = "변경 저장", IsEnabled = false };
         save.SetResourceReference(StyleProperty, "PrimaryButton");
-        Heading("조직도 폴더 관리", "학교 아래 두 단계까지 폴더를 만들 수 있습니다. 폴더를 선택한 뒤 들어갈 교직원을 체크하고, ▲▼로 폴더와 교직원의 순서를 정하세요.", save,
-            ("교직원 목록", async () =>
-            {
-                if (!save.IsEnabled || Notice.Show(InteractionOwner, "저장하지 않은 조직도 변경을 취소할까요?", "조직도",
-                    MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes) await StaffList();
-            }));
+        bool Leave() => !save.IsEnabled || Notice.Show(InteractionOwner, "저장하지 않은 조직도 변경을 취소할까요?", "조직도",
+            MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+        leaving = Leave;
+        Heading("조직도 폴더 관리", "학교 아래 두 단계까지 폴더를 만들 수 있습니다. 폴더를 선택한 뒤 들어갈 교직원을 체크하고, ▲▼로 폴더와 교직원의 순서를 정하세요. 저장하면 열려 있는 메신저에 바로 반영됩니다.", save,
+            Tabbed ? null : ("교직원 목록", async () => { if (Leave()) await StaffList(); }));
         var columns = new Grid { ColumnDefinitions =
             { new ColumnDefinition(), new ColumnDefinition { Width = new GridLength(16) }, new ColumnDefinition() } };
         body.Children.Add(columns);

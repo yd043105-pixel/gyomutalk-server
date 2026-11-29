@@ -208,7 +208,8 @@ public partial class MainWindow
             var row = Rows(id).Single();
             row.IsSelected = true;
             var previous = SessionWindows.OfType<ComposeWindow>().ToHashSet();
-            var command = row.ContextMenu.Items.OfType<MenuItem>().First(item => Equals(item.Header, "메시지 보내기"));
+            ((PersonRowMenu)row.ContextMenu).Build();
+            var command = row.ContextMenu.Items.OfType<MenuItem>().First(item => item.Header is string text && text.StartsWith("메시지 보내기", StringComparison.Ordinal));
             command.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             for (var i = 0; i < 100; i++)
             {

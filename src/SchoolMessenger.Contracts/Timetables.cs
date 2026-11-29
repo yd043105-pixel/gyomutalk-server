@@ -18,7 +18,10 @@ public record TimetableDelivery(TimetableBatch Batch,TimetableHomeroom[] Homeroo
 
 public sealed record TimetablePosition(string Date, string ClassId, int Period);
 public sealed record TimetableExchange(TimetablePosition First, TimetablePosition Second);
-public sealed record TimetableSwapPlanRequest(string[] Dates, string[]? Dependencies, TimetableExchange[]? Exchanges = null);
+// Classes: only these classes' lessons (the picker of one lesson's class over several weeks); all classes when left out.
+public sealed record TimetableSwapPlanRequest(string[] Dates, string[]? Dependencies, TimetableExchange[]? Exchanges = null, string[]? Classes = null);
+// The trades that leave no teacher in two classes at once after a request being drafted, found by the server ("자동으로 정리해 보기").
+public sealed record TimetableUntangleRequest(string[] Dates, string[]? Dependencies, TimetableExchange[] Exchanges);
 // AllowOverlap: also offer trades that leave a teacher in two classes at once for now, to be untangled by the next trade.
 public sealed record TimetableSwapOptionsRequest(string[] Dates, string[]? Dependencies, TimetableExchange[]? Exchanges, TimetablePosition Pick, bool AllowOverlap = false);
 // One lesson the picked lesson can trade places with, and every exchange that trade needs (bundled classes move along).
@@ -50,5 +53,7 @@ public sealed record TimetableSwapChange(TimetablePosition Position, TimetableSl
 public sealed record TimetableSwap(
     string Id, string Owner, string OwnerName, string Status, string Reason, long CreatedAt,
     string[] Dependencies, TimetableExchange[] Exchanges, TimetableSwapChange[] Changes,
-    string? Reviewer = null, string? ReviewerName = null, long? ReviewedAt = null, long? PublishedRevision = null);
+    string? Reviewer = null, string? ReviewerName = null, long? ReviewedAt = null, long? PublishedRevision = null,
+    // Why a waiting request can no longer be approved (shown, never stored); null when nothing stands in its way.
+    string? Hold = null);
 public sealed record TimetableBundle(string Id, string Name, string Kind, TimetablePosition[] Slots);

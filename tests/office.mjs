@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import path from 'node:path';
+import {readFileSync} from 'node:fs';
 
 export async function officeChecks({Client,admin,password,address,data,check,start,stop,ready}){
  const id=()=>randomUUID().replaceAll('-',''),personal='Personal-'+randomUUID();
@@ -97,6 +98,14 @@ export async function officeChecks({Client,admin,password,address,data,check,sta
  await teacher.request('/api/office/bookings/'+reserve.id+'/cancel','POST',{revision:1});
  await peer.request('/api/office/bookings','POST',{...booking,clientId:id()});
  check('partial overlaps blocked, adjacent bookings accepted, foreign edits/cancellations denied and cancellation frees the slot');
+ // 야간: after the last lesson a room is booked by the clock, 16:40 to 23:50 in 10-minute steps.
+ const evening=await peer.request('/api/office/bookings','POST',{...booking,clientId:id(),start:at('18:00'),end:at('20:30')});
+ await teacher.request('/api/office/bookings','POST',{...booking,clientId:id(),start:at('19:00'),end:at('21:00')},409);
+ await teacher.request('/api/office/bookings','POST',{...booking,clientId:id(),start:at('18:05'),end:at('20:00')},400);
+ await teacher.request('/api/office/bookings','POST',{...booking,clientId:id(),start:at('16:30'),end:at('18:00')},400);
+ await teacher.request('/api/office/bookings','POST',{...booking,clientId:id(),start:at('22:00'),end:at('23:59')},400);
+ await peer.request('/api/office/bookings/'+evening.id+'/cancel','POST',{revision:1});
+ check('an evening booking is by the clock from 16:40 to 23:50 in 10-minute steps; overlaps and odd times are refused');
  async function rawBooking(client,packet){const response=await fetch(address+'/api/office/bookings',{method:'POST',headers:{Cookie:[...client.cookies].map(([k,v])=>k+'='+v).join('; '),'X-CSRF-TOKEN':client.csrf,'Content-Type':'application/json'},body:JSON.stringify(packet)});return {status:response.status,body:await response.json()};}
  const simultaneous=await Promise.all([rawBooking(teacher,{...booking,clientId:id(),start:at('14:50'),end:at('16:40')}),rawBooking(peer,{...booking,clientId:id(),start:at('15:50'),end:at('16:40')})]);assert.deepEqual(simultaneous.map(v=>v.status).sort(),[200,409]);
  await admin.request('/api/office/rooms/'+room.id,'POST',{name:'검증 과학실',location:'가상 2층',active:false,revision:1});
@@ -176,4 +185,22 @@ export async function officeChecks({Client,admin,password,address,data,check,sta
  await admin.request('/api/admin/users','POST',{username:'office.leaving',name:'새교사',department:'수업부',password,isAdmin:false,canBroadcast:false});
  await admin.request(`/api/admin/users/${leaving.id}/delete`,'POST',undefined,404);
  check('only a stopped account can be deleted: the person leaves the lists and folders, cannot sign in, the login name is free again and their event shows 삭제된 사용자');
+
+ // The server account the administrator program works through is no person of the school.
+ assert.ok(!(await teacher.request('/api/users')).some(u=>u.id===admin.user.id)&&!(await admin.request('/api/admin/users')).some(u=>u.id===admin.user.id));
+ check('the server account is not in the org chart, the staff list or all-staff messages');
+ // The administrator program on the server PC signs in with the key in the data folder, no password.
+ const key=readFileSync(path.join(data,'local-admin.key'),'utf8').trim();assert.equal(key.length,64);
+ const wrong=new Client();wrong.csrf=(await wrong.request('/api/session')).csrfToken;await wrong.request('/api/local-admin','POST',{},401,true,{'X-Local-Admin-Key':'0'.repeat(64)});await wrong.request('/api/admin/users','GET',undefined,401);
+ const keyed=new Client();keyed.csrf=(await keyed.request('/api/session')).csrfToken;const opened=await keyed.request('/api/local-admin','POST',{},200,true,{'X-Local-Admin-Key':key});
+ assert.equal(opened.id,admin.user.id);keyed.csrf=(await keyed.request('/api/session')).csrfToken;await keyed.request('/api/admin/users');
+ check('the administrator program on the server PC opens the server account with the data folder key; a wrong key opens nothing');
+ // 담임 학반: optional, grade-class like 3-1, shown in the people list.
+ const homeroom=await admin.request('/api/admin/staff','POST',{loginName:'담임.검증',name:'담임교사',department:'1학년부',temporaryPassword:password,homeroom:'3-1'});
+ assert.equal((await teacher.request('/api/users')).find(u=>u.id===homeroom.id).homeroom,'3-1');
+ await admin.request('/api/admin/staff','POST',{loginName:'담임2.검증',name:'담임교사2',department:'1학년부',temporaryPassword:password,homeroom:'3반'},400);
+ await admin.request('/api/admin/users/'+homeroom.id,'PATCH',{name:'담임교사',department:'1학년부',password:'',isAdmin:false,canBroadcast:false,active:true,homeroom:'2-4'});
+ assert.equal((await admin.request('/api/admin/users')).find(u=>u.id===homeroom.id).homeroom,'2-4');
+ await admin.request('/api/admin/users/'+homeroom.id,'PATCH',{name:'담임교사',department:'1학년부',password:'',isAdmin:false,canBroadcast:false,active:true,homeroom:'담임'},400);
+ check('a homeroom class (3-1) is saved with the account and in the people list, can be changed, and a wrong form is refused');
 }

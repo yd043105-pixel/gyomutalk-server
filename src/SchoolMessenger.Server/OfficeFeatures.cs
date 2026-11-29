@@ -126,7 +126,7 @@ public static class OfficeFeatures
     }
     static IResult SaveBooking(Store store,HttpContext c,OfficeBookingRequest request,string? id)
     {
-        if(!Guid.TryParseExact(request.ClientId,"N",out _)||!Guid.TryParseExact(request.RoomId,"N",out _)||string.IsNullOrWhiteSpace(request.Title)||request.Title.Length>200||!Time(request.Start,out var start)||!Time(request.End,out var end)||start<Maintenance.Now-300_000||!SchoolDay.RoomRange(request.Grade,start,end))return Error("특별실은 선택한 학년의 같은 날짜 1~7교시만 예약할 수 있습니다. 시작·종료를 교시 시각에 맞추세요.");
+        if(!Guid.TryParseExact(request.ClientId,"N",out _)||!Guid.TryParseExact(request.RoomId,"N",out _)||string.IsNullOrWhiteSpace(request.Title)||request.Title.Length>200||!Time(request.Start,out var start)||!Time(request.End,out var end)||start<Maintenance.Now-300_000||!SchoolDay.RoomRange(request.Grade,start,end))return Error("특별실은 같은 날짜의 1~7교시, 또는 7교시가 끝난 16:40부터 23:50까지(10분 단위) 예약할 수 있습니다.");
         using var db=store.Open();using var tx=db.BeginTransaction(deferred:false);
         if(!Current(db,tx,c))return Error("계정 상태가 변경되었습니다. 다시 로그인하세요.",401);
         if(id is null)

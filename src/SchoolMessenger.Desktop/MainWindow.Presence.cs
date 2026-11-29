@@ -49,9 +49,12 @@ public partial class MainWindow
         {if(connection==hub)ShowOwnPresence(false,false);}
         finally{activitySending=false;}
     }
+    (string?,bool,bool,int)? shownPresence;
     void ShowOwnPresence(bool online,bool away)
     {
-        var me=Api?.Session?.User;IdentityDot.Content=Avatar.WithPresence(me?.Name??"교",42,null,online,away,false,!online?"연결 중":away?"자리비움":"온라인");
+        var me=Api?.Session?.User;
+        // Checked every five seconds; the mark is drawn again only when it changes.
+        if(shownPresence==(me?.Name,online,away,AutomaticAwayMinutes))return;shownPresence=(me?.Name,online,away,AutomaticAwayMinutes);IdentityDot.Content=Avatar.WithPresence(me?.Name??"교",42,null,online,away,false,!online?"연결 중":away?"자리비움":"온라인");
         IdentityStatus.Text=online?(away?"자리비움":"온라인"):"연결 중";
         IdentityStatus.ToolTip=online?$"{AutomaticAwayMinutes}분 동안 입력이 없으면 자리비움 · 입력하면 복귀":"실시간 연결 상태를 확인하고 있습니다.";
     }

@@ -59,7 +59,7 @@ public partial class ComposeWindow
         try
         {
             using var cancel = new CancellationTokenSource();
-            var answer = await Ai.Ask(rewrite.Instructions, original, cancel.Token);
+            var answer = await Ai.Ask(rewrite.Prompt(DateTime.Today), original, cancel.Token);
             Feedback.Text = "";
             var result = new AiResultWindow(this, rewrite.Label, provider, original, answer);
             if (result.ShowDialog() != true) return;

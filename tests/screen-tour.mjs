@@ -19,7 +19,7 @@ let logs='',ui;
 // 수강신청 talks to a local stand-in for Google that runs the generated script.
 const scriptPort=await new Promise(r=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p));});});
 const scriptHost=await startScriptHost(scriptPort);
-const server=spawn(sdk,[path.join(services,'src/SchoolMessenger.Server/bin/Debug/net10.0/SchoolMessenger.Server.dll'),'--urls',address],{cwd:services,windowsHide:true,env:{...process.env,ASPNETCORE_ENVIRONMENT:'Development',School__Name:'가상고등학교',School__DataDirectory:path.join(fixture,'server'),School__AdminPassword:password,FeedbackMail__Enabled:'false',Feedback__AutomaticReportsEnabled:'false',Operations__AlertMailEnabled:'false',Courses__TestScriptUrl:scriptHost.url}});
+const server=spawn(sdk,[path.join(services,'src/SchoolMessenger.Server/bin/Debug/net10.0/SchoolMessenger.Server.dll'),'--urls',address],{cwd:services,windowsHide:true,env:{...process.env,ASPNETCORE_ENVIRONMENT:'Development',School__Name:'가상고등학교',School__DataDirectory:path.join(fixture,'server'),School__AdminPassword:password,Operations__AlertMailEnabled:'false',Courses__TestScriptUrl:scriptHost.url}});
 server.stdout.on('data',b=>logs+=b);server.stderr.on('data',b=>logs+=b);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 class Client{
@@ -36,10 +36,16 @@ class Client{
 const seed=async(name,work)=>{try{await work();}catch(error){console.log('SEED SKIPPED '+name+': '+error.message.slice(0,200));}};
 try{
   let ready=false;for(let i=0;i<200;i++){assert.equal(server.exitCode,null,logs);try{if((await fetch(address+'/health')).ok){ready=true;break;}}catch{}await pause(150);}assert.ok(ready,'Fixture did not start');
-  const admin=await new Client().login('admin',password);
+  // The server account is nobody's: it is hidden from every list. The tour walks the program as a teacher the server
+  // program made an administrator, the way a school runs it.
+  const serverAccount=await new Client().login('admin',password);
+  await serverAccount.request('admin/users','POST',{username:'가상부장',name:'가상부장',department:'교무기획부',password,isAdmin:true,canBroadcast:true});
+  const admin=await new Client().login('가상부장',password);
   const departments=['교무기획부','교육연구부','학생생활안전부','1학년부','2학년부','3학년부','진로진학상담부','교육정보부'];
   const staff=[];
   await seed('staff',async()=>{for(let i=1;i<=16;i++){const name='가상교사'+String(i).padStart(2,'0');staff.push(await admin.request('admin/staff','POST',{loginName:name,name,department:departments[i%departments.length],seatIp:null,temporaryPassword:'12345678',useSharedPassword:true}));}});
+  // Two homeroom teachers, so the 조직도 shows the class after the name: 가상교사03 (1-3).
+  await seed('homeroom',async()=>{for(const [k,homeroom] of [[2,'1-3'],[4,'3-1']]){await admin.request('admin/users/'+staff[k].id,'PATCH',{name:'가상교사'+String(k+1).padStart(2,'0'),department:departments[(k+1)%departments.length],password:'',isAdmin:false,canBroadcast:false,active:true,homeroom});}});
   const colleague=new Client();
   await seed('colleague',async()=>{await colleague.login('가상교사01','12345678');await colleague.request('activate','POST',{newPassword:personal});await colleague.login('가상교사01',personal);});
   const ids=staff.map(s=>s.id);
@@ -64,9 +70,13 @@ try{
     // Events that take lessons, one registered by a colleague: they show in those lessons on every timetable.
     for(const [who,title,on,periods] of [[colleague,'진로 특강',2,[3,4]],[admin,'학급 자치회의',4,[6]]])await who.request('office/events','POST',{clientId:randomUUID().replaceAll('-',''),title,description:'가상 일정',start:day(on),end:day(on+1),allDay:true,periods});});
   await seed('rooms',async()=>{for(const [name,location] of [['과학실 1','본관 2층'],['컴퓨터실','본관 3층'],['시청각실','별관 1층']])await admin.request('office/rooms','POST',{name,location});});
+  // Two bookings next Monday, one by 교시 and one in the evening, so the month shows a count and the day shows both kinds.
+  await seed('bookings',async()=>{const rooms=(await admin.request('office/setup')).rooms;const on=day(7).slice(0,10);
+    for(const [room,title,start,end] of [[0,'2학년 물리 실험','09:00','09:50'],[1,'방과후 코딩 동아리','18:00','20:00']])
+      await admin.request('office/bookings','POST',{clientId:randomUUID().replaceAll('-',''),roomId:rooms[room].id,title,start:on+'T'+start+':00+09:00',end:on+'T'+end+':00+09:00',revision:0,grade:2});});
   const db=new DatabaseSync(path.join(fixture,'server','school.db'));let bundles=[];
   try {
-    const {Id:owner,Name:teacherName}=db.prepare("SELECT Id,Name FROM Users WHERE Username='admin'").get();
+    const {Id:owner,Name:teacherName}=db.prepare("SELECT Id,Name FROM Users WHERE Username='가상부장'").get();
     const id=()=>randomUUID().replaceAll('-',''),batch=id(),client=id();
     // A school-sized week: 18 classes and 48 teachers, the size teachers really see.
     const rooms=Array.from({length:18},(_,c)=>({id:id(),name:`${Math.floor(c/6)+1}학년 ${c%6+1}반`,grade:Math.floor(c/6)+1}));
@@ -82,7 +92,14 @@ try{
      const slot=(period,subject,teacherName)=>({classId:room.id,className:room.name,period,subject,teacherId:'',teacherName,changed:false,beforeSubject:'',beforeTeacher:'',source:'base'});
      const swap={id:id(),owner:asker.Id,ownerName:asker.Name,status:'pending',reason:'출장',createdAt:Date.now(),dependencies:[],exchanges:[{first:{date:on,classId:room.id,period:2},second:{date:on,classId:room.id,period:5}}],
        changes:[{position:{date:on,classId:room.id,period:2},before:slot(2,'수학','가상교사 01'),after:slot(2,'영어','가상교사 02')},{position:{date:on,classId:room.id,period:5},before:slot(5,'영어','가상교사 02'),after:slot(5,'수학','가상교사 01')}]};
-     db.prepare('INSERT INTO TimetableSwaps(Id,Owner,Status,CreatedAt,Payload) VALUES(?,?,?,?,?)').run(swap.id,swap.owner,'pending',swap.createdAt,JSON.stringify(swap));}
+     db.prepare('INSERT INTO TimetableSwaps(Id,Owner,Status,CreatedAt,Payload) VALUES(?,?,?,?,?)').run(swap.id,swap.owner,'pending',swap.createdAt,JSON.stringify(swap));
+     // Another one whose period the manager later kept out of trades (next Monday, 3rd period, grade 2): it shows why it cannot be approved.
+     const later=db.prepare("SELECT Id,Name FROM Users WHERE Username='가상교사03'").get(),held=rooms[8],next=date(7);
+     const at=(period,subject,teacherName)=>({classId:held.id,className:held.name,period,subject,teacherId:'',teacherName,changed:false,beforeSubject:'',beforeTeacher:'',source:'base'});
+     const kept={id:id(),owner:later.Id,ownerName:later.Name,status:'pending',reason:'연수',createdAt:Date.now()-60000,dependencies:[],exchanges:[{first:{date:next,classId:held.id,period:3},second:{date:next,classId:held.id,period:4}}],
+       changes:[{position:{date:next,classId:held.id,period:3},before:at(3,'국어','가상교사 03'),after:at(3,'체육','가상교사 04')},{position:{date:next,classId:held.id,period:4},before:at(4,'체육','가상교사 04'),after:at(4,'국어','가상교사 03')}]};
+     db.prepare('INSERT INTO TimetableSwaps(Id,Owner,Status,CreatedAt,Payload) VALUES(?,?,?,?,?)').run(kept.id,kept.owner,'pending',kept.createdAt,JSON.stringify(kept));
+     db.prepare('INSERT INTO TimetableFixedTimes VALUES(1,?)').run(JSON.stringify([{Weekday:1,Period:3,Grade:held.grade}]));}
     // Three bundles of two classes each, taught at the same time, so the board shows three bundle colours.
     const lesson=(c,i)=>({classId:rooms[c].id,subject:subjects[((c+i*5)%48)%subjects.length]});
     bundles=[['1학년 선택 A',[lesson(0,0),lesson(1,0)]],['1학년 선택 B',[lesson(2,3),lesson(3,3)]],['2학년 선택 A',[lesson(6,1),lesson(7,1)]]];
@@ -105,7 +122,7 @@ try{
     links.forEach((l,i)=>{if(i%7===3||i%11===5)return;const pick=(g,k)=>g.courses.filter((_,j)=>(j+i*k)%g.courses.length<g.pick);scriptHost.context.submit(new URL(l.link).searchParams.get('t'),[pick(groups[0],1),pick(groups[1],2),pick(groups[2],3)]);});
     await admin.request(`courses/rounds/${round.id}/refresh`,'POST');
   });
-  ui=spawn(sdk,[path.join(root,'src/SchoolMessenger.Desktop/bin/Debug/net10.0-windows/SchoolMessenger.dll'),'--verify-ui'],{cwd:root,windowsHide:true,env:{...process.env,SCHOOL_UI_SERVER:address,SCHOOL_UI_USER:'admin',SCHOOL_UI_PASSWORD:password,SCHOOL_UI_OUTPUT:path.join(output,'client-preview.png'),SCHOOL_UI_LOCALDIR:path.join(fixture,'client'),YY_SCREEN_TOUR:output}});
+  ui=spawn(sdk,[path.join(root,'src/SchoolMessenger.Desktop/bin/Debug/net10.0-windows/SchoolMessenger.dll'),'--verify-ui'],{cwd:root,windowsHide:true,env:{...process.env,SCHOOL_UI_SERVER:address,SCHOOL_UI_USER:'가상부장',SCHOOL_UI_PASSWORD:password,SCHOOL_UI_OUTPUT:path.join(output,'client-preview.png'),SCHOOL_UI_LOCALDIR:path.join(fixture,'client'),YY_SCREEN_TOUR:output}});
   let timeout;const code=await Promise.race([new Promise((resolve,reject)=>{ui.once('error',reject);ui.once('exit',resolve);}),new Promise(resolve=>{timeout=setTimeout(()=>resolve(-1),30*60000);})]);clearTimeout(timeout);
   const report=existsSync(path.join(output,'report.txt'))?readFileSync(path.join(output,'report.txt'),'utf8'):'';
   console.log(report.split('\n')[0]);

@@ -37,6 +37,11 @@ public sealed partial class Timetables
             WithSchedule(c, () => SaveUnavailable(request, User(c))));
         api.MapPost("/swap-suggestions", (TimetableSuggestionRequest request, HttpContext c) =>
             WithSchedule(c, () => Suggest(request, User(c))));
+        // What a teacher's PC needs to look for trades itself, this week to two weeks after it.
+        api.MapPost("/swap-data", (TimetableSwapDataRequest request, HttpContext c) =>
+            WithSchedule(c, () => Results.Ok(SwapData(User(c), SwapWindow(), request?.Dependencies))));
+        api.MapPost("/swap-untangle", (TimetableUntangleRequest request, HttpContext c) =>
+            WithSchedule(c, () => Untangle(request, User(c))));
         api.MapPost("/swaps/approve", async Task<IResult> (TimetableCommit request, HttpContext c) =>
         {
             await gate.WaitAsync(c.RequestAborted);
@@ -136,17 +141,21 @@ public sealed partial class Timetables
             """, r => Read<TimetableSwap>(r.GetString(0)), ("$user", user), ("$manager", manager ? 1 : 0));
         var pending = rows.Where(r => r.Status == "pending").ToDictionary(r => r.Id);
         var blocked = new Dictionary<string, bool>();
+        var roster = Roster();
+        var marks = Marks(pending.Values.SelectMany(s => s.Changes.Select(c => c.Position.Date)).Distinct());
+        var holds = pending.Values.Select(s => (s.Id, Hold: Hold(s, roster, marks))).Where(h => h.Hold is not null).ToDictionary(h => h.Id, h => h.Hold);
         bool NeedsReview(TimetableSwap swap)
         {
             if (blocked.TryGetValue(swap.Id, out var value)) return value;
-            value = swap.Changes.Any(c => string.CompareOrdinal(c.Position.Date, TimetableData.Today) < 0) || swap.Dependencies.Any(id => pending.TryGetValue(id, out var preceding)
-                ? NeedsReview(preceding) : FindSwap(id)?.Status != "approved");
+            value = swap.Changes.Any(c => string.CompareOrdinal(c.Position.Date, TimetableData.Today) < 0) || holds.ContainsKey(swap.Id) ||
+                swap.Dependencies.Any(id => pending.TryGetValue(id, out var preceding) ? NeedsReview(preceding) : FindSwap(id)?.Status != "approved");
             return blocked[swap.Id] = value;
         }
         return Results.Ok(rows.OrderByDescending(r => r.CreatedAt).Select(r => r with
         {
             Status = r.Status == "pending" && NeedsReview(r) ? "review" : r.Status,
-            Reason = manager || r.Owner == user ? r.Reason : ""
+            Reason = manager || r.Owner == user ? r.Reason : "",
+            Hold = r.Status == "pending" ? holds.GetValueOrDefault(r.Id) : null
         }));
     }
 
@@ -155,7 +164,7 @@ public sealed partial class Timetables
 
     IResult PlanSwap(TimetableSwapPlanRequest request, string user)
     {
-        if (request.Dates is not { Length: >= 1 and <= 7 } || request.Dates.Any(string.IsNullOrEmpty))
+        if (request.Dates is not { Length: >= 1 and <= MostDates } || request.Dates.Any(string.IsNullOrEmpty) || request.Classes is { Length: > 40 })
             throw new FilePolicyException("조회할 날짜를 선택하세요.");
         var preceding = OrderSwaps(SwapIds(request.Dependencies, 20));
         // The request being drafted may reach into another week than the one shown.
@@ -173,7 +182,8 @@ public sealed partial class Timetables
         var bundles = projection.Bundles.SelectMany(b => b.Slots.Select(p => (Position: p, b.Name)))
             .ToDictionary(b => b.Position, b => b.Name);
         var fixedTimes = FixedTimes;
-        var slots = projection.Lessons.Where(p => dates.Contains(p.Key.Date) && p.Value.Subject.Length > 0)
+        var classes = request.Classes?.ToHashSet();
+        var slots = projection.Lessons.Where(p => dates.Contains(p.Key.Date) && p.Value.Subject.Length > 0 && classes?.Contains(p.Key.ClassId) != false)
             .OrderBy(p => p.Key.Date).ThenBy(p => p.Value.ClassName).ThenBy(p => p.Key.Period)
             .Select(p => new TimetablePlanSlot(p.Key, p.Value, Owns(p.Value, user, uniqueName),
                 bundles.GetValueOrDefault(p.Key) ?? RuleOf(projection, p.Key.ClassId, p.Value)?.Name, IsFixed(p.Key, projection.Grades, fixedTimes)));
@@ -181,8 +191,14 @@ public sealed partial class Timetables
     }
 
     // ── How far apart traded lessons may be ──
-    // A school may let a lesson trade with one in the next weeks; this many weeks apart at most (1 unless the manager chose otherwise).
-    internal int SwapWeeks => Data.Query("SELECT Weeks FROM TimetableSwapRange WHERE Id=1", r => r.GetInt32(0)).DefaultIfEmpty(1).First();
+    // A school may let a lesson trade with one in the next weeks; this many weeks apart at most (2, this week to the week
+    // after next, unless the manager chose otherwise).
+    // Two weeks at most: a teacher's PC holds this week to two weeks after it.
+    internal int SwapWeeks => Math.Min(2, Data.Query("SELECT Weeks FROM TimetableSwapRange WHERE Id=1", r => r.GetInt32(0)).DefaultIfEmpty(2).First());
+    // How many trades one request may hold: a bundle of several classes and the trades that untangle it.
+    internal const int MostExchanges = SwapEngine.MostExchanges;
+    // How many school days one look may cover: the picker shows a lesson's class over the weeks it may trade with.
+    const int MostDates = 25;
     // Weeks run Monday to Sunday; 0001-01-01 was a Monday, so the day number divided by seven names the week.
     static int? WeekOf(string? date) => DateOnly.TryParseExact(date, "yyyy-MM-dd", out var day) ? day.DayNumber / 7 : null;
     static bool Within(TimetablePosition first, TimetablePosition second, int weeks) =>
@@ -190,7 +206,7 @@ public sealed partial class Timetables
     IResult SetSwapRange(TimetableSwapRange request, string user)
     {
         RequireManager(user);
-        if (request?.Weeks is not (>= 0 and <= 8)) throw new FilePolicyException("교체할 수 있는 범위는 0~8주에서 고르세요.");
+        if (request?.Weeks is not (>= 0 and <= 2)) throw new FilePolicyException("교체할 수 있는 범위는 같은 주·다음 주·다다음 주 가운데 고르세요.");
         Data.Execute("INSERT INTO TimetableSwapRange VALUES(1,$weeks) ON CONFLICT(Id) DO UPDATE SET Weeks=excluded.Weeks", ("$weeks", request.Weeks));
         return Results.Ok(new TimetableSwapRange(SwapWeeks));
     }
@@ -221,7 +237,7 @@ public sealed partial class Timetables
 
     static TimetableExchange[] ValidExchanges(TimetableExchange[]? exchanges)
     {
-        if (exchanges is not { Length: >= 1 and <= 12 } || exchanges.Any(e => e?.First is null || e.Second is null))
+        if (exchanges is not { Length: >= 1 and <= MostExchanges } || exchanges.Any(e => e?.First is null || e.Second is null))
             throw new FilePolicyException("교체할 수업과 신청 내용을 확인하세요.");
         var positions = exchanges.SelectMany(e => new[] { e.First, e.Second }).ToArray();
         if (positions.Any(p => p.Period is < 1 or > 12 || !ValidId(p.ClassId) ||
@@ -266,51 +282,42 @@ public sealed partial class Timetables
         return rooms.Select(room => new TimetableExchange(first with { ClassId = room }, second with { ClassId = room })).ToArray();
     }
 
-    // Every lesson of the same class the picked one can trade places with, without a teacher being in two rooms,
-    // a class losing a lesson or a bundle being split.
+    // Every lesson of the same class the picked one can trade places with. The search is SwapEngine's, the same the teacher's
+    // PC runs; this answers older programs that still ask the server.
     IResult SwapOptions(TimetableSwapOptionsRequest request, string user)
     {
-        if (request.Dates is not { Length: >= 1 and <= 7 } || request.Dates.Any(string.IsNullOrEmpty) || request.Pick is not { } pick)
+        if (request.Dates is not { Length: >= 1 and <= MostDates } || request.Dates.Any(string.IsNullOrEmpty) || request.Pick is not { } pick)
             throw new FilePolicyException("옮길 수업을 선택하세요.");
-        var preceding = OrderSwaps(SwapIds(request.Dependencies, 20));
-        var projection = Project(Data.Batches(), request.Dates.Append(pick.Date).Concat(DatesOf(request.Exchanges)), preceding);
         var draft = request.Exchanges is { Length: > 0 } ? ValidExchanges(request.Exchanges) : [];
-        if (draft.Length > 0) ApplySwap(projection, Trial(projection, draft), teachers: false);
-        if (!projection.Lessons.TryGetValue(pick, out var lesson) || lesson.Subject.Length == 0)
-            throw new FilePolicyException("옮길 수업을 선택하세요.");
-        // The picked lesson may be carried over from another week than the one shown; marks on its day count as well.
-        var marks = Marks(request.Dates.Append(pick.Date).Concat(DatesOf(request.Exchanges)));
-        var weeks = SwapWeeks;
-        var uniqueName = UniqueName(user);
-        if (!Manager(user) && !Group(projection, pick).Any(p => Owns(projection.Lessons[p], user, uniqueName)))
-            throw new FilePolicyException("내 수업 또는 내 수업과 함께 움직이는 묶음만 옮길 수 있습니다.", 403);
-        var taken = draft.SelectMany(e => new[] { e.First, e.Second }).ToHashSet();
-        var dates = request.Dates.ToHashSet();
-        var options = new List<TimetableSwapOption>();
-        var fixedTimes = FixedFor(user);
-        if (Past(pick, projection.Grades) || IsFixed(pick, projection.Grades, fixedTimes)) return Results.Ok(options);
-        foreach (var target in projection.Lessons.Where(p => p.Key.ClassId == pick.ClassId && p.Key != pick && dates.Contains(p.Key.Date) &&
-            p.Value.Subject.Length > 0 && !Past(p.Key, projection.Grades) && !SameLesson(p.Value, lesson) && Within(pick, p.Key, weeks))
-            .Select(p => p.Key).OrderBy(p => p.Date).ThenBy(p => p.Period).ToArray())
-        {
-            var exchanges = Closure(projection, pick, target);
-            var moved = exchanges.SelectMany(e => new[] { e.First, e.Second }).ToArray();
-            if (exchanges.Length > 12 || moved.Any(taken.Contains) || moved.Any(p => Past(p, projection.Grades) || IsFixed(p, projection.Grades, fixedTimes))) continue;
-            try
-            {
-                var trial = projection with { Lessons = new(projection.Lessons), Bundles = [.. projection.Bundles] };
-                var swap = Trial(projection, exchanges);
-                ApplySwap(trial, swap, teachers: false);
-                if (Blocked(trial, swap.Changes, marks) is not null) continue;
-                // Green when the whole request is clean after this trade; otherwise only offered to a board that can untangle it.
-                var overlap = taken.Concat(moved).Any(p => Clashes(trial, p).Length > 0);
-                if (overlap && !request.AllowOverlap) continue;
-                options.Add(new(target, exchanges, overlap));
-            }
-            catch (FilePolicyException) { /* This trade breaks a rule, so it is not offered. */ }
-        }
-        return Results.Ok(options);
+        var engine = Engine(user, request.Dates.Append(pick.Date).Concat(DatesOf(draft)), request.Dependencies);
+        if (!engine.Draft(draft)) throw new FilePolicyException("교체 대상이 바뀌었습니다. 신청을 다시 검토하세요.", 409);
+        if (!engine.Lessons.ContainsKey(pick)) throw new FilePolicyException("옮길 수업을 선택하세요.");
+        if (!engine.MayMove(pick)) throw new FilePolicyException("내 수업 또는 내 수업과 함께 움직이는 묶음만 옮길 수 있습니다.", 403);
+        return Results.Ok(engine.Options(pick, request.Dates, request.AllowOverlap));
     }
+
+    // The days a teacher's PC looks for trades on: this school week (next week from Saturday) to two weeks after it.
+    internal static string[] SwapWindow()
+    {
+        var today = DateOnly.ParseExact(TimetableData.Today, "yyyy-MM-dd");
+        var start = today.AddDays(-(((int)today.DayOfWeek + 6) % 7));
+        if (today.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) start = start.AddDays(7);
+        return Enumerable.Range(0, 3).SelectMany(w => Enumerable.Range(0, 5).Select(d => start.AddDays(7 * w + d)))
+            .Where(d => d >= today).Select(d => d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+    }
+    // Everything SwapEngine needs, for these days, with the waiting requests the teacher counts as approved.
+    TimetableSwapData SwapData(string user, IEnumerable<string> requested, string[]? dependencies)
+    {
+        var preceding = OrderSwaps(SwapIds(dependencies, 20));
+        var dates = requested.Where(d => !string.IsNullOrEmpty(d)).Distinct().Order(StringComparer.Ordinal).ToArray();
+        var projection = Project(Data.Batches(), dates, preceding);
+        var uniqueName = UniqueName(user);
+        var slots = projection.Lessons.Where(p => p.Value.Subject.Length > 0)
+            .Select(p => new TimetablePlanSlot(p.Key, p.Value, Owns(p.Value, user, uniqueName))).ToArray();
+        return new TimetableSwapData(Data.Revision, SwapWeeks, dates, slots, projection.Bundles, projection.Rules, projection.Grades,
+            projection.TeacherIds, FixedTimes, UnavailableOn(dates), user, uniqueName, Manager(user));
+    }
+    SwapEngine Engine(string user, IEnumerable<string> dates, string[]? dependencies) => new(SwapData(user, dates, dependencies));
 
     // Approves requests without a NEIS file: the changed classes get that day's timetable as the requests leave it.
     async Task<IResult> ApproveSwaps(TimetableCommit request, string owner)
@@ -327,6 +334,7 @@ public sealed partial class Timetables
         if (dates.Any(date => string.CompareOrdinal(date, TimetableData.Today) < 0))
             throw new FilePolicyException("지난 날짜의 교체 신청은 승인할 수 없습니다.", 409);
         var projection = Project(official, dates, selected);
+        RequireApprovable(selected, projection, dates);
         var batches = dates.Select((date, i) =>
         {
             var rooms = selected.SelectMany(s => s.Changes).Where(c => c.Position.Date == date).Select(c => c.Position.ClassId).ToHashSet();
@@ -358,7 +366,7 @@ public sealed partial class Timetables
     IResult CreateSwap(TimetableSwapCreate request, string user)
     {
         var reason = request.Reason?.Trim() ?? "";
-        if (!ValidId(request.Id) || request.Exchanges is not { Length: >= 1 and <= 12 } ||
+        if (!ValidId(request.Id) || request.Exchanges is not { Length: >= 1 and <= MostExchanges } ||
             request.Exchanges.Any(e => e?.First is null || e.Second is null) ||
             reason.Length > 500 || reason.Any(char.IsControl))
             throw new FilePolicyException("교체할 수업과 신청 내용을 확인하세요.");
@@ -387,10 +395,12 @@ public sealed partial class Timetables
             .Concat(request.Exchanges.Where(e => ownPositions.Contains(e.First) || ownPositions.Contains(e.Second))
                 .SelectMany(e => Closure(projection, e.First, e.Second)).SelectMany(e => new[] { e.First, e.Second }))
             .Concat(ownPositions).ToHashSet();
-        if (!Manager(user) && (ownPositions.Count == 0 || request.Exchanges.Any(e => !connected.Contains(e.First) && !connected.Contains(e.Second))))
+        if (!Manager(user) && (ownPositions.Count == 0 || !Untangles(projection, request.Exchanges, connected)))
             throw new FilePolicyException("내 수업 또는 내 수업과 함께 움직이는 묶음을 신청하세요.", 403);
 
         if (positions.Any(p => Past(p, projection.Grades))) throw new FilePolicyException("이미 시작했거나 지난 수업은 바꿀 수 없습니다.", 409);
+        if (positions.Any(p => string.CompareOrdinal(p.Date, SwapWindow().LastOrDefault() ?? "") > 0))
+            throw new FilePolicyException("수업 교체는 이번 주부터 2주 뒤까지의 수업만 신청할 수 있습니다.", 409);
         var fixedTimes = FixedFor(user);
         if (positions.Any(p => IsFixed(p, projection.Grades, fixedTimes))) throw new FilePolicyException(FixedRefusal, 403);
         var weeks = SwapWeeks;
@@ -419,6 +429,25 @@ public sealed partial class Timetables
         Data.Execute("UPDATE TimetableSwaps SET Status=$status,Payload=$payload WHERE Id=$id AND Status='pending'",
             ("$status", result.Status), ("$payload", Payload(result)), ("$id", id));
         return Results.Ok(result);
+    }
+
+    // Why a waiting request can no longer be approved, or null. The rules a request was checked against when it was sent are
+    // checked again, since time passes and the manager or a teacher may change them meanwhile: its period has started, it is now
+    // kept out of trades (unless the requester is the timetable manager), or a teacher has since marked a period it moves them into.
+    string? Hold(TimetableSwap swap, SwapProjection roster, HashSet<(string Teacher, string Date, int Period)> marks)
+    {
+        var ends = swap.Exchanges.SelectMany(e => new[] { e.First, e.Second }).Distinct().OrderBy(p => p.Date).ThenBy(p => p.Period).ToArray();
+        static string When(TimetablePosition p) => $"{p.Date} {p.Period}교시";
+        if (ends.FirstOrDefault(p => Past(p, roster.Grades)) is { } started) return $"{When(started)} 수업이 이미 시작했거나 지났습니다.";
+        if (ends.FirstOrDefault(p => IsFixed(p, roster.Grades, FixedFor(swap.Owner))) is { } kept) return $"{When(kept)}는 ‘교체하지 않는 시간’입니다.";
+        return Blocked(roster, swap.Changes, marks) is { } teacher ? $"{teacher} 선생님이 수업할 수 없다고 표시한 시간으로 옮깁니다." : null;
+    }
+    void RequireApprovable(TimetableSwap[] selected, SwapProjection projection, IEnumerable<string> dates)
+    {
+        var marks = Marks(dates);
+        foreach (var swap in selected)
+            if (Hold(swap, projection, marks) is { } hold)
+                throw new FilePolicyException($"{swap.OwnerName} 선생님의 신청은 승인할 수 없습니다. {hold} 반려한 뒤 다시 신청하게 해 주세요.", 409);
     }
 
     TimetableSwap Reviewed(TimetableSwap swap, string reviewer, string status) =>
@@ -472,18 +501,20 @@ public sealed partial class Timetables
     sealed record SwapProjection(Dictionary<TimetablePosition, TimetableSlot> Lessons,
         TimetableBundle[] Bundles, Dictionary<string, int> Grades, Dictionary<string, string> TeacherIds, TimetableBundleRule[] Rules);
 
+    // Each class's grade and the account behind each unique teacher name, without any lessons.
+    SwapProjection Roster() => new(new(), [], Directory().Classes.ToDictionary(c => c.Id, c => c.Grade),
+        school.Users().Where(u => u.Active).GroupBy(u => u.Name).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single().Id), []);
+
     SwapProjection Project(TimetableBatch[] rows, IEnumerable<string> requestedDates, TimetableSwap[] preceding)
     {
         var dates = requestedDates.Concat(preceding.SelectMany(s => s.Changes.Select(c => c.Position.Date))).Distinct().ToArray();
         if (dates.Length > 31) throw new FilePolicyException("한 번에 확인할 수 있는 날짜는 최대 31일입니다.");
-        var grades = Directory().Classes.ToDictionary(c => c.Id, c => c.Grade);
-        var teacherIds = school.Users().Where(u => u.Active).GroupBy(u => u.Name).Where(g => g.Count() == 1)
-            .ToDictionary(g => g.Key, g => g.Single().Id);
-        var rooms = grades.Keys.ToArray();
+        var roster = Roster();
+        var rooms = roster.Grades.Keys.ToArray();
         var lessons = dates.SelectMany(date => TimetableData.Resolve(rows, date, rooms).Slots
             .Select(s => (Key: new TimetablePosition(date, s.ClassId, s.Period), Slot: s)))
             .ToDictionary(s => s.Key, s => s.Slot);
-        var projection = new SwapProjection(lessons, Bundles(), grades, teacherIds, Rules());
+        var projection = roster with { Lessons = lessons, Bundles = Bundles(), Rules = Rules() };
         foreach (var swap in preceding) ApplySwap(projection, swap);
         return projection;
     }
@@ -613,91 +644,52 @@ public sealed partial class Timetables
     // A trade within the same class on the same day comes first, then one on another day of the week, then one in the weeks
     // the school lets lessons trade across; when the partner teacher would then have two lessons at once, one more trade frees
     // them. Every way keeps the rules a request is checked against.
+    // A teacher's request: every trade moves their own lesson (or its bundle), or else a lesson that the trades before it left at
+    // the same time as another lesson of its teacher. Trades of one move (a bundle) share both times and are checked together.
+    static bool Untangles(SwapProjection projection, TimetableExchange[] exchanges, HashSet<TimetablePosition> connected)
+    {
+        var state = projection with { Lessons = new(projection.Lessons), Bundles = [.. projection.Bundles] };
+        var changed = new List<TimetablePosition>();
+        foreach (var move in exchanges.GroupBy(e => (e.First.Date, e.First.Period, e.Second.Date, e.Second.Period)))
+        {
+            var ends = move.SelectMany(e => new[] { e.First, e.Second }).ToArray();
+            var tangled = changed.SelectMany(p => Clashes(state, p)).ToHashSet();
+            if (!ends.Any(p => connected.Contains(p) || tangled.Contains(p))) return false;
+            // A trade that breaks another rule is refused by the checks after this one, with its own reason.
+            try { ApplySwap(state, Trial(state, move.ToArray()), teachers: false); } catch (FilePolicyException) { return true; }
+            changed.AddRange(ends);
+        }
+        return true;
+    }
+
+    // "자동으로 정리해 보기" for older programs: SwapEngine's search, the same the teacher's PC runs.
+    IResult Untangle(TimetableUntangleRequest request, string user)
+    {
+        if (request.Dates is not { Length: >= 1 and <= MostDates } || request.Dates.Any(d => !DateOnly.TryParseExact(d, "yyyy-MM-dd", out _)))
+            throw new FilePolicyException("정리할 날짜를 확인하세요.");
+        var draft = ValidExchanges(request.Exchanges);
+        var engine = Engine(user, request.Dates.Concat(DatesOf(draft)), request.Dependencies);
+        if (!engine.Draft(draft)) throw new FilePolicyException("교체 대상이 바뀌었습니다. 신청을 다시 검토하세요.", 409);
+        return Results.Ok(engine.Untangle());
+    }
+
+    // 교체 도우미 for older programs: SwapEngine's search over the asked week and the weeks around it the school allows.
     IResult Suggest(TimetableSuggestionRequest request, string user)
     {
         if (request.Dates is not { Length: >= 1 and <= 7 } || request.Dates.Any(d => !DateOnly.TryParseExact(d, "yyyy-MM-dd", out _)) ||
             request.Vacate is not { Length: >= 1 and <= 12 } || request.Vacate.Any(t => t is null || !request.Dates.Contains(t.Date) || t.Period is < 1 or > 12))
             throw new FilePolicyException("비울 날짜와 교시를 선택하세요.");
-        var preceding = OrderSwaps(SwapIds(request.Dependencies, 20));
-        // The asked week, then the same days of the weeks around it as far as trades may reach, nearest first.
-        // ponytail: 25 days (five weeks of school days) at most, so a wide range stays quick; past days drop out.
         var weeks = SwapWeeks;
         var searched = Enumerable.Range(-weeks, 2 * weeks + 1).OrderBy(Math.Abs)
             .SelectMany(k => request.Dates.Select(d => DateOnly.ParseExact(d, "yyyy-MM-dd").AddDays(7 * k).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)))
-            .Where(d => request.Dates.Contains(d) || string.CompareOrdinal(d, TimetableData.Today) >= 0).Distinct().Take(25).ToArray();
-        var projection = Project(Data.Batches(), searched, preceding);
+            .Where(d => request.Dates.Contains(d) || string.CompareOrdinal(d, TimetableData.Today) >= 0).Distinct().Take(MostDates).ToArray();
         var draft = request.Exchanges is { Length: > 0 } ? ValidExchanges(request.Exchanges) : [];
-        if (draft.Length > 0) ApplySwap(projection, Trial(projection, draft));
-        var uniqueName = UniqueName(user);
-        var vacate = request.Vacate.Select(t => (t.Date, t.Period)).ToHashSet();
-        bool MineAt(SwapProjection state, string date, int period) => state.Lessons.Any(l => l.Key.Date == date && l.Key.Period == period &&
-            l.Value.Subject.Length > 0 && Owns(l.Value, user, uniqueName));
-        var lessons = projection.Lessons.Where(p => vacate.Contains((p.Key.Date, p.Key.Period)) && p.Value.Subject.Length > 0 && Owns(p.Value, user, uniqueName))
-            .Select(p => p.Key).OrderBy(p => p.Date).ThenBy(p => p.Period).ToArray();
-        if (lessons.Length == 0) throw new FilePolicyException("비울 시간에 선생님의 수업이 없습니다.");
-        if (lessons.Any(p => Past(p, projection.Grades))) throw new FilePolicyException("이미 시작했거나 지난 수업은 옮길 수 없습니다.");
-        var fixedTimes = FixedFor(user);
-        if (lessons.Any(p => IsFixed(p, projection.Grades, fixedTimes))) throw new FilePolicyException(FixedRefusal);
-        var marks = Marks(searched);
-        var dates = searched.ToHashSet();
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        static int Day(string date) => DateOnly.ParseExact(date, "yyyy-MM-dd").DayNumber;
-        static TimetablePosition[] Ends(IEnumerable<TimetableExchange> exchanges) => exchanges.SelectMany(e => new[] { e.First, e.Second }).ToArray();
-        // One trade on a copy; null when it breaks a rule other than a teacher's overlap.
-        SwapProjection? Try(SwapProjection start, TimetableExchange[] exchanges)
-        {
-            if (Ends(exchanges).Any(p => Past(p, start.Grades) || IsFixed(p, start.Grades, fixedTimes))) return null;
-            var next = start with { Lessons = new(start.Lessons), Bundles = [.. start.Bundles] }; var swap = Trial(start, exchanges);
-            try { ApplySwap(next, swap, teachers: false); } catch (FilePolicyException) { return null; }
-            return Blocked(next, swap.Changes, marks) is null ? next : null;
-        }
-        // Every trade stays within the school's range on its own: the second trade that frees a partner may start in another
-        // week than the asked one, so its partner is measured from there, not from the asked week.
-        IEnumerable<TimetablePosition> Partners(SwapProjection state, TimetablePosition at, HashSet<TimetablePosition> used) =>
-            state.Lessons.Where(l => l.Key.ClassId == at.ClassId && l.Key != at && dates.Contains(l.Key.Date) && l.Value.Subject.Length > 0 &&
-                    !used.Contains(l.Key) && Within(at, l.Key, weeks) && !SameLesson(l.Value, state.Lessons[at])).Select(l => l.Key)
-                .OrderBy(l => l.Date == at.Date ? 0 : WeekOf(l.Date) == WeekOf(at.Date) ? 1 : 2).ThenBy(l => Math.Abs(Day(l.Date) - Day(at.Date))).ThenBy(l => l.Period).ToArray();
-        // Same day first, then the rest of that week, then another week.
-        int Cost(TimetableExchange[] made) => (made.All(e => e.First.Date == e.Second.Date) ? 0 : made.All(e => WeekOf(e.First.Date) == WeekOf(e.Second.Date)) ? 1000 : 2000) + made.Length * 10 + made.Sum(e => Math.Abs(Day(e.First.Date) - Day(e.Second.Date)));
-        var plans = new List<(TimetableExchange[] Made, SwapProjection State)> { ([], projection) };
-        foreach (var lesson in lessons)
-        {
-            var grown = new List<(TimetableExchange[] Made, SwapProjection State)>();
-            foreach (var (made, state) in plans)
-            {
-                // An earlier trade may already have emptied this period.
-                if (!MineAt(state, lesson.Date, lesson.Period)) { grown.Add((made, state)); continue; }
-                if (!Owns(state.Lessons[lesson], user, uniqueName)) continue;
-                var used = Ends(made.Concat(draft)).ToHashSet(); var found = 0;
-                foreach (var target in Partners(state, lesson, used))
-                {
-                    if (watch.ElapsedMilliseconds > 4000 || found >= 6) break;
-                    // My lesson must not land in another period that is to be emptied.
-                    if (vacate.Contains((target.Date, target.Period))) continue;
-                    var first = Closure(state, lesson, target);
-                    if (made.Length + draft.Length + first.Length > 12 || Ends(first).Any(used.Contains) || Try(state, first) is not { } after) continue;
-                    var changed = Ends(first);
-                    var clashes = changed.SelectMany(p => Clashes(after, p)).Distinct().Where(p => !changed.Contains(p)).ToArray();
-                    if (changed.All(p => Clashes(after, p).Length == 0)) { if (!MineAt(after, lesson.Date, lesson.Period)) { grown.Add(([.. made, .. first], after)); found++; } continue; }
-                    // The partner now has two lessons at once: move their other one within its own class.
-                    if (clashes.Length != 1) continue;
-                    var taken = used.Concat(changed).ToHashSet();
-                    foreach (var other in Partners(after, clashes[0], taken))
-                    {
-                        if (watch.ElapsedMilliseconds > 4000) break;
-                        if (vacate.Contains((other.Date, other.Period)) && Owns(after.Lessons[clashes[0]], user, uniqueName)) continue;
-                        var next = Closure(after, clashes[0], other);
-                        if (made.Length + draft.Length + first.Length + next.Length > 12 || Ends(next).Any(taken.Contains) || Try(after, next) is not { } done) continue;
-                        if (changed.Concat(Ends(next)).Any(p => Clashes(done, p).Length > 0) || MineAt(done, lesson.Date, lesson.Period)) continue;
-                        grown.Add(([.. made, .. first, .. next], done)); found++; break;
-                    }
-                }
-            }
-            plans = grown.OrderBy(p => Cost(p.Made)).Take(4).ToList();
-            if (plans.Count == 0) break;
-        }
-        return Results.Ok(plans.Where(p => p.Made.Length > 0 && !vacate.Any(v => MineAt(p.State, v.Date, v.Period)))
-            .OrderBy(p => Cost(p.Made)).Take(5).Select(p => new TimetableSuggestion(p.Made, p.Made.All(e => e.First.Date == e.Second.Date))).ToArray());
+        var engine = Engine(user, searched.Concat(DatesOf(draft)), request.Dependencies);
+        if (!engine.Draft(draft)) throw new FilePolicyException("교체 대상이 바뀌었습니다. 신청을 다시 검토하세요.", 409);
+        if (engine.Overlaps().Length > 0) throw new FilePolicyException("지금 바꾼 수업에 겹친 수업이 있습니다. 먼저 정리하세요.", 409);
+        var result = engine.Suggest(request.Vacate);
+        if (result.Problem is { } problem) throw new FilePolicyException(problem);
+        return Results.Ok(result.Plans);
     }
 
     (TimetableSwap[] Approvals, TimetableBundle[] Bundles) VerifySwapPublication(
@@ -710,6 +702,7 @@ public sealed partial class Timetables
         if (dates.Any(date => string.CompareOrdinal(date, TimetableData.Today) < 0))
             throw new FilePolicyException("지난 날짜의 교체 신청은 승인할 수 없습니다.", 409);
         var projection = Project(official, dates, selected);
+        RequireApprovable(selected, projection, dates);
         var uploaded = Project(official.Concat(batches).ToArray(), dates, []);
         foreach (var position in selected.SelectMany(s => s.Changes.Select(c => c.Position)).Distinct())
         {

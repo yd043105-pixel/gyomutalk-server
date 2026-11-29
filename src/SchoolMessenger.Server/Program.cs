@@ -51,8 +51,6 @@ builder.Services.AddSingleton<Store>();
 builder.Services.AddSingleton<AttachmentPolicy>();
 builder.Services.AddSingleton<ServerDiscovery>();
 builder.Services.AddHostedService(s=>s.GetRequiredService<ServerDiscovery>());
-builder.Services.AddSingleton(s=>new FeedbackMail(s.GetRequiredService<Store>().Open,"office",s.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(),builder.Configuration,(host,recipient)=>deploymentReview.Demand("error-mail",host,587,recipient)));
-builder.Services.AddHostedService(s=>s.GetRequiredService<FeedbackMail>());
 builder.Services.AddSingleton<Timetables>();
 builder.Services.AddSingleton<Presence>();
 builder.Services.AddSingleton<RemoteSessions>();
@@ -127,14 +125,19 @@ var roster = new RosterFolderStore(store);
 OfficeFeatures.Initialize(store);
 CourseSelection.Initialize(store);
 var hasher = app.Services.GetRequiredService<PasswordHasher<User>>();
-if (store.Users().Count == 0)
+// First run: the server account the administrator program works through. It is no person of the school and nobody
+// types its password: the administrator program on the server PC signs in with the key below. A password given in
+// School__AdminPassword (tests, older setups) still works on this PC.
+if (store.Query("SELECT COUNT(*) FROM Users", r => r.GetInt64(0))[0] == 0)
 {
     var password = builder.Configuration["School:AdminPassword"];
-    if (!ValidPassword(password)) throw new InvalidOperationException("첫 실행: School__AdminPassword에 8~128자 관리자 비밀번호를 지정하세요.");
+    if (string.IsNullOrEmpty(password)) password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+    else if (!ValidPassword(password)) throw new InvalidOperationException("첫 실행: School__AdminPassword에 8~128자 관리자 비밀번호를 지정하세요.");
     var username = builder.Configuration["School:AdminUsername"] ?? "admin";
     if (!Regex.IsMatch(username, "^[A-Za-z0-9._-]{3,32}$")) throw new InvalidOperationException("관리자 아이디는 영문·숫자·._- 3~32자입니다.");
-    var admin = new User(Guid.NewGuid().ToString("N"), username, "정보담당", "관리", "", true, true, true, 1, 0, 0);
+    var admin = new User(Guid.NewGuid().ToString("N"), username, "서버 관리", "관리", "", true, true, true, 1, 0, 0);
     InsertUser(store, admin, hasher.HashPassword(admin, password!));
+    store.Execute("INSERT OR IGNORE INTO BackendRoot(UserId) VALUES($id)", ("$id", admin.Id));
 }
 // The administrator program can set a new administrator password on a later start. Whoever runs the server PC can
 // already reach its data folder, so the old password is not asked; sessions signed in with it end.
@@ -142,7 +145,7 @@ if (builder.Configuration["School:ResetAdminPassword"] is { Length: > 0 } newPas
 {
     if (!ValidPassword(newPassword)) throw new InvalidOperationException("새 관리자 비밀번호는 8~128자로 입력하세요.");
     var username = builder.Configuration["School:AdminUsername"] ?? "admin";
-    var admin = store.Users().FirstOrDefault(u => u.IsAdmin && u.Username.Equals(username, StringComparison.OrdinalIgnoreCase))
+    var admin = (store.FindUser(username) is { IsAdmin: true } found ? found : null)
         ?? throw new InvalidOperationException("관리자 아이디 '" + username + "'를 찾지 못해 비밀번호를 바꾸지 않았습니다.");
     store.Execute("UPDATE Users SET PasswordHash=$hash,SessionVersion=SessionVersion+1,FailedAttempts=0,LockedUntil=0 WHERE Id=$id", ("$hash", hasher.HashPassword(admin, newPassword)), ("$id", admin.Id));
     Console.WriteLine("관리자 비밀번호를 새로 정했습니다.");
@@ -267,6 +270,9 @@ app.MapPost("/api/login", async Task<IResult> (Login request, HttpContext c, Pre
             return Error(registration.Status == "pending" ? "관리자 승인 대기 중입니다. 승인 후 로그인할 수 있습니다." : "계정 신청이 반려되었습니다. 정보를 확인하고 다시 신청하세요.", 403);
     }
     if (user is null || user.LockedUntil > Maintenance.Now) return Error(LoginFailed, 401);
+    // The server account works only on the server PC; a teacher PC signs in with a teacher's own account that the server program made an administrator.
+    if (store.IsServerAccount(user.Id) && c.Connection.RemoteIpAddress is { } from && !System.Net.IPAddress.IsLoopback(from))
+        return Error("이 계정은 서버 PC의 관리자 프로그램에서만 씁니다. 교사 PC에서는 관리자로 지정된 본인 계정으로 로그인하세요.", 403);
     var initialProfile=StaffAccounts.Get(store,user.Id);
     if(user.Active&&initialProfile is{NeedsActivation:true}&&initialProfile.ExpiresAt<=Maintenance.Now)return Error("초기 비밀번호를 쓸 수 있는 기간이 지났습니다. 관리자에게 계정 초기화를 요청하세요.",401);
     var verified = hasher.VerifyHashedPassword(user, user.PasswordHash, request.Password);
@@ -293,6 +299,25 @@ app.MapPost("/api/login", async Task<IResult> (Login request, HttpContext c, Pre
     await c.SignInAsync(new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)),
         new AuthenticationProperties { IsPersistent = request.RememberLogin && !initial, ExpiresUtc = expires });
     return Results.Ok(PublicUser(user));
+}).RequireRateLimiting("login");
+// The administrator program on the server PC signs in with a key this server writes into its own data folder at every
+// start. Whoever can read that folder already holds every record of the school, so no password is asked or stored, and
+// the key is accepted only from this PC.
+var localAdminKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+File.WriteAllText(Path.Combine(store.Root, "local-admin.key"), localAdminKey);
+app.MapPost("/api/local-admin", async Task<IResult> (HttpContext c) =>
+{
+    if (c.Connection.RemoteIpAddress is not { } from || !System.Net.IPAddress.IsLoopback(from)) return Error("서버 PC에서만 쓸 수 있습니다.", 403);
+    var given = c.Request.Headers["X-Local-Admin-Key"].ToString();
+    if (given.Length != localAdminKey.Length || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(given), Encoding.ASCII.GetBytes(localAdminKey)))
+        return Error("서버 PC의 관리자 열쇠가 맞지 않습니다. 관리자 프로그램에서 서버를 다시 시작하세요.", 401);
+    var root = store.Query("SELECT UserId FROM BackendRoot LIMIT 1", r => r.GetString(0)).FirstOrDefault() is { } id ? store.GetUser(id) : null;
+    if (root is null || !root.Active) return Error("서버 관리 계정을 찾지 못했습니다.", 404);
+    var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, root.Id), new(ClaimTypes.Name, root.Name), new("version", root.SessionVersion.ToString()), new(ClaimTypes.Role, "Admin") };
+    var expires = DateTimeOffset.UtcNow.AddHours(8);
+    using (var sessionDb = store.Open()) claims.Add(new("sid", DeviceSessions.Create(sessionDb, root.Id, root.SessionVersion.ToString(), expires)));
+    await c.SignInAsync(new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)), new AuthenticationProperties { IsPersistent = false, ExpiresUtc = expires });
+    return Results.Ok(PublicUser(root));
 }).RequireRateLimiting("login");
 // Staff no longer agree to terms. Programs up to 0.1.2 still read them here before a sign-up or a first setup,
 // so they get the school's name and no documents.
@@ -341,9 +366,10 @@ app.MapPost("/api/password", async Task<IResult> (PasswordChange request, HttpCo
     return Results.Ok();
 }).RequireAuthorization().RequireRateLimiting("credentials");
 var api = app.MapGroup("/api").RequireAuthorization();
-api.MapGet("/users", (Presence presence) => store.Users().Where(u => u.Active).Select(u => new
+// The server account sees itself when it is signed in on the server PC (the screen checks run that way); nobody else sees it.
+api.MapGet("/users", (Presence presence, HttpContext c) => store.Users().Concat(store.IsServerAccount(UserId(c)) && store.GetUser(UserId(c)) is { } self ? [self] : []).Where(u => u.Active).Select(u => new
 {
-    u.Id, u.Name, u.Department, u.Position, online = presence.Online(u.Id), away = presence.Away(u.Id), mobile = false
+    u.Id, u.Name, u.Department, u.Position, u.Homeroom, online = presence.Online(u.Id), away = presence.Away(u.Id), mobile = false
 }));
 api.MapGet("/roster-folders", () =>
 {
@@ -633,6 +659,17 @@ api.MapGet("/attachments/{id}/download", (string id, HttpContext c) =>
 });
 
 var adminApi = app.MapGroup("/api/admin").RequireAuthorization("Admin");
+// A staff or org chart change reaches every open messenger at once: their people and folders reload on PresenceChanged.
+adminApi.AddEndpointFilter(async (context, next) =>
+{
+    var result = await next(context);
+    var request = context.HttpContext.Request; var path = request.Path.Value ?? "";
+    if (!HttpMethods.IsGet(request.Method) && result is Microsoft.AspNetCore.Http.IStatusCodeHttpResult { StatusCode: >= 200 and < 300 }
+        && (path.Contains("/users", StringComparison.Ordinal) || path.Contains("/staff", StringComparison.Ordinal) || path.Contains("/roster-folders", StringComparison.Ordinal) || path.Contains("/registrations", StringComparison.Ordinal)))
+        try { await context.HttpContext.RequestServices.GetRequiredService<IHubContext<MessageHub>>().Clients.All.SendAsync("PresenceChanged"); }
+        catch (Exception) { /* Messengers also reload the list when they sign in or someone comes online. */ }
+    return result;
+});
 AttachmentPolicy.Map(api,adminApi,attachmentPolicy);
 StaffAccounts.Map(app,adminApi,store,hasher);
 OfficeFeatures.Map(api,adminApi,store);
@@ -662,7 +699,9 @@ IResult DecideRegistration(string id, bool approve)
     using var decide = Store.Command(connection, "UPDATE Registrations SET Status=$status WHERE Id=$id", transaction, ("$status", approve ? "approved" : "rejected"), ("$id", id));
     decide.ExecuteNonQuery(); transaction.Commit(); return Results.Ok();
 }
-store.Execute("INSERT OR IGNORE INTO BackendRoot(UserId) SELECT Id FROM Users WHERE Username='admin' AND NOT EXISTS(SELECT 1 FROM BackendRoot)");
+// The server account: the administrator account created on the first run (its login name is School__AdminUsername, admin by default).
+store.Execute("INSERT OR IGNORE INTO BackendRoot(UserId) SELECT Id FROM Users WHERE Username=$name AND IsAdmin=1 AND NOT EXISTS(SELECT 1 FROM BackendRoot)", ("$name", builder.Configuration["School:AdminUsername"] ?? "admin"));
+store.Execute("INSERT OR IGNORE INTO BackendRoot(UserId) SELECT Id FROM Users WHERE IsAdmin=1 AND Deleted=0 AND NOT EXISTS(SELECT 1 FROM BackendRoot) ORDER BY rowid LIMIT 1");
 bool Root(HttpContext c)=>store.Query("SELECT 1 FROM BackendRoot WHERE UserId=$id",r=>r.GetInt32(0),("$id",UserId(c))).Count==1;
 adminApi.MapGet("/users", () => store.Users().Select(PublicUser));
 adminApi.MapGet("/roster-folders", roster.Read);
@@ -686,10 +725,10 @@ adminApi.MapPatch("/users/{id}", IResult (string id, UpdateUser request, HttpCon
     if(store.Query("SELECT 1 FROM BackendRoot WHERE UserId=$id",r=>r.GetInt32(0),("$id",id)).Count==1&&(!request.Active||!request.IsAdmin))return Error("최고관리자 계정을 비활성화하거나 권한을 해제할 수 없습니다.",403);
     if(!string.IsNullOrEmpty(request.Password)&&StaffAccounts.Get(store,id) is not null)return Error("사전 등록된 교사는 계정 초기화로 비밀번호를 되돌리세요.");
     if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 50 || string.IsNullOrWhiteSpace(request.Department) || request.Department.Length > 50 ||
-        (request.Position is not null&&!StaffAccounts.Position(request.Position))||(!string.IsNullOrEmpty(request.Password) && !ValidPassword(request.Password))) return Error("이름·부서·직책·비밀번호 형식을 확인하세요.");
+        (request.Position is not null&&!StaffAccounts.Position(request.Position))||!StaffAccounts.Homeroom(request.Homeroom?.Trim())||(!string.IsNullOrEmpty(request.Password) && !ValidPassword(request.Password))) return Error("이름·부서·직책·비밀번호와 담임 학반(예: 3-1) 형식을 확인하세요.");
     if (id == UserId(c) && (!request.Active || !request.IsAdmin)) return Error("자신의 관리자 권한을 해제하거나 계정을 비활성화할 수 없습니다.");
-    store.Execute("UPDATE Users SET Name=$name,Department=$department,Position=$position,Active=$active,IsAdmin=$admin,CanBroadcast=$broadcast,PasswordHash=$hash,SessionVersion=SessionVersion+1,FailedAttempts=0,LockedUntil=0 WHERE Id=$id",
-        ("$name", request.Name.Trim()), ("$department", request.Department.Trim()),("$position",(request.Position??user.Position).Trim()), ("$active", request.Active), ("$admin", request.IsAdmin), ("$broadcast", request.CanBroadcast),
+    store.Execute("UPDATE Users SET Name=$name,Department=$department,Position=$position,Homeroom=$homeroom,Active=$active,IsAdmin=$admin,CanBroadcast=$broadcast,PasswordHash=$hash,SessionVersion=SessionVersion+1,FailedAttempts=0,LockedUntil=0 WHERE Id=$id",
+        ("$name", request.Name.Trim()), ("$department", request.Department.Trim()),("$position",(request.Position??user.Position).Trim()),("$homeroom",(request.Homeroom??user.Homeroom).Trim()), ("$active", request.Active), ("$admin", request.IsAdmin), ("$broadcast", request.CanBroadcast),
         ("$hash", string.IsNullOrEmpty(request.Password) ? user.PasswordHash : hasher.HashPassword(user, request.Password)), ("$id", id));
     if (request.Active != user.Active) store.Execute("INSERT INTO OfficeAudit(ActorId,Action,ResourceId,CreatedAt) VALUES($actor,$action,$id,$now)", ("$actor", UserId(c)), ("$action", request.Active ? "staff.resume" : "staff.stop"), ("$id", id), ("$now", Maintenance.Now));
     return Results.Ok();
@@ -707,7 +746,7 @@ adminApi.MapPost("/users/{id}/delete", IResult (string id, HttpContext c) =>
     using var db = store.Open();
     using var tx = db.BeginTransaction();
     void Run(string sql) { using var command = Store.Command(db, sql, tx, ("$id", id), ("$name", "deleted-" + id), ("$hash", hasher.HashPassword(user, Convert.ToHexString(RandomNumberGenerator.GetBytes(32))))); command.ExecuteNonQuery(); }
-    Run("UPDATE Users SET Username=$name,Name='삭제된 사용자',Department='',Position='',PasswordHash=$hash,IsAdmin=0,CanBroadcast=0,Active=0,Deleted=1,SessionVersion=SessionVersion+1 WHERE Id=$id");
+    Run("UPDATE Users SET Username=$name,Name='삭제된 사용자',Department='',Position='',Homeroom='',PasswordHash=$hash,IsAdmin=0,CanBroadcast=0,Active=0,Deleted=1,SessionVersion=SessionVersion+1 WHERE Id=$id");
     foreach (var table in new[] { "StaffProfiles", "OfficePermissions", "TimetableManagers" }) Run($"DELETE FROM {table} WHERE UserId=$id");
     RosterFolderStore.Remove(db, tx, id);
     using (var audit = Store.Command(db, "INSERT INTO OfficeAudit(ActorId,Action,ResourceId,CreatedAt) VALUES($actor,'staff.delete',$id,$now)", tx, ("$actor", UserId(c)), ("$id", id), ("$now", Maintenance.Now))) audit.ExecuteNonQuery();
@@ -732,13 +771,13 @@ SchoolFeatures.Map(app, store, app.Services.GetRequiredService<Timetables>());
 BackendOperations.Map(app,store.Open);
 DeploymentReview.Map(app,deploymentReview);
 DeviceSessions.Map(app,store.Open);
-FeedbackReports.Map(app,store.Open,app.Services.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(),"office");
+FeedbackReports.Map(app);
 ManagedServerLifetime.Attach(app);
 app.Run();
 
 static string UserId(HttpContext c) => c.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
 object PublicUser(User u)
-{var profile=StaffAccounts.Get(store,u.Id);return new { u.Id, u.Username, u.Name, u.Department,u.Position, u.IsAdmin, u.CanBroadcast, u.Active, activationRequired=profile?.NeedsActivation==true,seatIp=profile?.SeatIp,sharedPassword=profile?.SharedPassword==true,passwordChangeRequired=profile is{SharedPassword:true,NeedsActivation:false} };}
+{var profile=StaffAccounts.Get(store,u.Id);return new { u.Id, u.Username, u.Name, u.Department,u.Position,u.Homeroom, u.IsAdmin, u.CanBroadcast, u.Active, activationRequired=profile?.NeedsActivation==true,seatIp=profile?.SeatIp,sharedPassword=profile?.SharedPassword==true,passwordChangeRequired=profile is{SharedPassword:true,NeedsActivation:false} };}
 static IResult Error(string message, int status = 400) => Results.Json(new { error = message }, statusCode: status);
 static bool ValidPassword(string? password) => StaffAccounts.PersonalPassword(password);
 static bool ValidProfile(string? username, string? name, string? department) => StaffAccounts.LoginName(username) &&
@@ -750,4 +789,4 @@ record RegistrationRequest(string? Username, string? Name, string? Department, s
 record PasswordChange(string? CurrentPassword, string? NewPassword);
 record SendMessage(string? ClientId, string? Title, string? Body, string[]? RecipientIds, string[]? AttachmentIds, bool All, string? Department, long? SubmissionDeadline = null,long? ScheduledAt=null,[property: System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] MessageFormat? Format=null);
 record CreateUser(string? Username, string? Name, string? Department, string? Password, bool IsAdmin, bool CanBroadcast);
-record UpdateUser(string? Name, string? Department, string? Password, bool IsAdmin, bool CanBroadcast, bool Active,string? Position=null);
+record UpdateUser(string? Name, string? Department, string? Password, bool IsAdmin, bool CanBroadcast, bool Active,string? Position=null,string? Homeroom=null);

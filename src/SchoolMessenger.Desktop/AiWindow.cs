@@ -11,7 +11,8 @@ using System.Windows.Documents;
 
 namespace SchoolMessenger.Desktop;
 
-// 설정 → AI 연결: each teacher connects their own ChatGPT account, OpenRouter key or Google AI Studio key on this PC.
+// 설정 → AI 연결: each teacher connects their own AI on this PC. Free ones first (Codex with a ChatGPT account, a Google AI
+// Studio key), then the paid ones (a paid ChatGPT plan, a Claude key, an OpenRouter key).
 public sealed class AiWindow : Window
 {
     readonly StackPanel stack = new() { Margin = new Thickness(24) };
@@ -58,13 +59,26 @@ public sealed class AiWindow : Window
         }
         if (problem is not null) { var p = AdminUi.Label(problem, "Danger", 12); p.TextWrapping = TextWrapping.Wrap; p.Margin = new Thickness(0, 0, 0, 12); stack.Children.Add(p); }
 
-        stack.Children.Add(Card(Ai.ChatGpt, "ChatGPT 계정으로 로그인하면 그 계정의 사용량으로 씁니다. 무료 계정도 됩니다(무료는 Luna처럼 쓸 수 있는 모델이 정해져 있습니다). 따로 내는 돈은 없습니다.", null));
-        stack.Children.Add(Card(Ai.OpenRouter, "열쇠 하나로 여러 회사 모델(Claude, Gemini, Llama 등)을 씁니다. 이름이 ‘:free’로 끝나는 모델은 무료이고, 나머지는 충전한 만큼 씁니다.", Ai.OpenRouterKeys));
+        // Free first, then the ones that cost money: the order teachers should try them in.
+        stack.Children.Add(Section("무료", "선생님 본인의 계정으로 따로 돈을 내지 않고 씁니다. 계정마다 사용 한도가 있습니다."));
+        stack.Children.Add(Card(Ai.Codex, "교무톡에 들어 있는 Codex(OpenAI 프로그램)에 ChatGPT 계정으로 로그인해 씁니다. 무료 계정도 되고, 그 계정의 사용 한도 안에서 씁니다. Codex 로그인은 이 PC에서 Codex를 쓰는 다른 프로그램과 함께 씁니다.", null));
         stack.Children.Add(Card(Ai.Google, "구글 계정으로 무료 열쇠를 받습니다. 무료 사용분은 하루 한도가 있고, 구글이 입력한 글을 서비스 개선에 쓸 수 있습니다.", Ai.GoogleKeys));
+        stack.Children.Add(Section("유료 모델", "유료 플랜이나 충전한 금액만큼 씁니다."));
+        stack.Children.Add(Card(Ai.ChatGpt, "Plus·Pro 같은 유료 ChatGPT 플랜 계정으로 로그인해 그 플랜의 사용량으로 씁니다. 무료 계정은 위의 Codex로 연결하세요.", null));
+        stack.Children.Add(Card(Ai.Claude, "Claude 개발자 콘솔(platform.claude.com)에서 받은 열쇠로 씁니다. Claude Pro·Max 구독은 다른 프로그램에서 쓸 수 없어, 쓴 만큼 따로 결제됩니다.", Ai.ClaudeKeys));
+        stack.Children.Add(Card(Ai.OpenRouter, "열쇠 하나로 여러 회사 모델(Claude, Gemini, Llama 등)을 씁니다. 충전한 만큼 쓰고, 이름이 ‘:free’로 끝나는 모델은 무료입니다.", Ai.OpenRouterKeys));
 
         var note = AdminUi.Label("로그인 정보와 열쇠는 이 PC에만 암호화해 저장하고 학교 서버로 보내지 않습니다. ‘AI로 다듬기’를 누르면 그 글이 고른 AI 회사로 전송되니 학생 이름·연락처 같은 개인정보는 빼고 쓰세요.", "Faint", 12);
         note.TextWrapping = TextWrapping.Wrap; note.Margin = new Thickness(0, 4, 0, 16); stack.Children.Add(note);
         var done = new Button { Content = "완료", Style = (Style)FindResource("PrimaryButton"), HorizontalAlignment = HorizontalAlignment.Left }; done.Click += (_, _) => Close(); stack.Children.Add(done);
+    }
+
+    UIElement Section(string title, string about)
+    {
+        var panel = new StackPanel { Margin = new Thickness(0, 8, 0, 10) };
+        panel.Children.Add(AdminUi.Heading(title, 15));
+        var text = AdminUi.Label(about, "Muted", 12); text.TextWrapping = TextWrapping.Wrap; panel.Children.Add(text);
+        return panel;
     }
 
     Border Card(string provider, string about, string? keyPage)
@@ -113,6 +127,40 @@ public sealed class AiWindow : Window
             {
                 if (account.Email is { } email) box.Children.Insert(2, Small(email + " 계정으로 연결됨"));
                 Action("로그아웃", "ChatGPT 로그아웃", () => { Ai.SignOut(provider); models.Remove(provider); return Task.CompletedTask; });
+            }
+        }
+        else if (provider == Ai.Codex)
+        {
+            // The screen tour presses every button; it must not start a real Codex sign-in.
+            var touring = Environment.GetEnvironmentVariable("YY_SCREEN_TOUR") is not null;
+            async Task SignIn(bool another)
+            {
+                if (touring) return;
+                signing = new CancellationTokenSource(); Draw();
+                await Ai.CodexSignIn(another, signing.Token); await LoadModels(provider);
+            }
+            if (busy == provider && signing is not null)
+            {
+                actions.Children.Add(new TextBlock { Text = "브라우저에서 ChatGPT 로그인을 마치세요…", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 8) });
+                var cancel = new Button { Content = "취소", Margin = new Thickness(0, 0, 8, 8) }; cancel.Click += (_, _) => signing?.Cancel(); actions.Children.Add(cancel);
+            }
+            else if (!on)
+            {
+                if (busy == provider) actions.Children.Add(new TextBlock { Text = "Codex를 확인하는 중…", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 8) });
+                // Already signed in on this PC (another program, or an earlier sign-in): connect at once; otherwise sign in first.
+                Action("Codex로 연결", "Codex로 연결 · ChatGPT 계정", async () =>
+                {
+                    if (touring) return;
+                    if (await Ai.CodexStatus(CancellationToken.None) == Ai.CodexLogin.SignedOut) await SignIn(false);
+                    else { await Ai.CodexConnect(CancellationToken.None); await LoadModels(provider); }
+                }, true);
+                Action("다른 계정으로 로그인", "Codex 다른 계정으로 로그인", () => SignIn(true));
+            }
+            else
+            {
+                box.Children.Insert(2, Small("이 PC의 Codex 로그인으로 연결됨. 다른 계정으로 바꾸면 이 PC에서 Codex를 쓰는 다른 프로그램의 계정도 함께 바뀝니다."));
+                Action("다른 계정으로 로그인", "Codex 다른 계정으로 로그인", () => SignIn(true));
+                Action("연결 끊기", "Codex 연결 끊기", () => { Ai.SignOut(provider); models.Remove(provider); return Task.CompletedTask; });
             }
         }
         else if (!on)
@@ -178,6 +226,7 @@ public sealed class AiWindow : Window
         {
             Ai.Google => list.FirstOrDefault(id => id.Contains("flash", StringComparison.OrdinalIgnoreCase) && !id.Contains("lite", StringComparison.OrdinalIgnoreCase) && !id.Contains("preview", StringComparison.OrdinalIgnoreCase)),
             Ai.OpenRouter => list.FirstOrDefault(id => id.EndsWith(":free", StringComparison.Ordinal)),
+            Ai.Claude => list.FirstOrDefault(id => id == "claude-opus-5-5"),
             _ => list.FirstOrDefault(id => id.Contains("luna", StringComparison.OrdinalIgnoreCase)) ?? list.FirstOrDefault(id => id.Contains("mini", StringComparison.OrdinalIgnoreCase))
         } ?? list[0];
         Ai.Save(Ai.Current.With(provider, account with { Model = model }));

@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><Optimize>true</Optimize></PropertyGroup>
+ <ItemGroup><Compile Include="../../src/SchoolMessenger.Contracts/SwapEngine.cs;../../src/SchoolMessenger.Contracts/Timetables.cs;../../src/SchoolMessenger.Contracts/SchoolDay.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
+</Project>

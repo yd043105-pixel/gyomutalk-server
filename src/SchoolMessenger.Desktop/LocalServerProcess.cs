@@ -36,7 +36,8 @@ internal sealed class LocalServerProcess(string root,string service)
     {
         data=Path.GetFullPath(data);
         if(data.Equals(root,StringComparison.OrdinalIgnoreCase)||data.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("데이터는 프로그램 설치 폴더 밖에 저장하세요.");
-        if(!File.Exists(Path.Combine(data,".initialized"))&&(password.Length is <8 or >128||string.IsNullOrWhiteSpace(password)))throw new InvalidOperationException("최초 관리자 비밀번호는 8~128자로 입력하세요.");
+        // No password is set up any more: the server makes its own account and this program signs in with the server's key.
+        if(password.Length>0&&(password.Length is <8 or >128||string.IsNullOrWhiteSpace(password)))throw new InvalidOperationException("관리자 비밀번호는 8~128자로 입력하세요.");
         return data;
     }
     // Office server with an administrator-generated certificate; see SimpleOperation.
@@ -45,7 +46,7 @@ internal sealed class LocalServerProcess(string root,string service)
         if(service!="office")throw new InvalidOperationException("간편 설정은 교내 업무 서버에서 사용합니다.");
         var start=Prepare(Executable);var data=CheckData(setup.Data,password);
         start.Environment["ASPNETCORE_ENVIRONMENT"]="Production";
-        start.Environment["FeedbackMail__Enabled"]="false";start.Environment["Feedback__AutomaticReportsEnabled"]="false";start.Environment["Operations__AlertMailEnabled"]="false";
+        start.Environment["Operations__AlertMailEnabled"]="false";
         start.Environment["ASPNETCORE_FORWARDEDHEADERS_ENABLED"]="false";start.Environment["DOTNET_FORWARDEDHEADERS_ENABLED"]="false";
         start.Environment["Operations__SecurityReviewFile"]=review;start.Environment["Operations__SchoolId"]=setup.SchoolId;
         start.Environment["School__Name"]=setup.School;start.Environment["School__Address"]=setup.SchoolAddress;
@@ -73,7 +74,6 @@ internal sealed class LocalServerProcess(string root,string service)
             data=CheckData(data,password);
             const string prefix="School";
             start.Environment["ASPNETCORE_ENVIRONMENT"]="Development";
-            start.Environment["FeedbackMail__Enabled"]="false";start.Environment["Feedback__AutomaticReportsEnabled"]="false";
             start.Environment["Operations__AlertMailEnabled"]="false";start.Environment["Portal__TunnelOnly"]="false";
             start.Environment["Registration__PolicyFile"]="";start.Environment["Operations__SecurityReviewFile"]="";start.Environment["Operations__SchoolId"]="";
             start.Environment["ASPNETCORE_FORWARDEDHEADERS_ENABLED"]="false";start.Environment["DOTNET_FORWARDEDHEADERS_ENABLED"]="false";start.Environment["backend-restore"]="";

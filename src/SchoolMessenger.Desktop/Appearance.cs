@@ -51,7 +51,7 @@ public sealed class AppearanceWindow : Window
 {
     public AppearanceWindow(MainWindow main)
     {
-        Owner = main; Title = "화면 · 조직도 · 자리비움 설정"; Width = 390; Height = Math.Min(680,SystemParameters.WorkArea.Height-24);
+        Owner = main; Title = "화면 설정"; Width = 390; Height = Math.Min(680,SystemParameters.WorkArea.Height-24);
         ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Style = (Style)FindResource("SchoolWindow");
         var stack = new StackPanel { Margin = new Thickness(24) }; Content = new ScrollViewer{Content=stack};

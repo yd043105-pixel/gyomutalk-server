@@ -26,13 +26,15 @@ namespace SchoolMessenger.Desktop;
 sealed class ScreenTour(string folder)
 {
     // Presses that end the session, start another program or would show the real desktop.
-    static readonly Regex Skip=new("로그아웃|프로그램 종료|^닫기$|끝내기|업데이트|다시 시작|서버 중지|서버 멈춤|서버 시작|시간표 생성기|원격|메모장|브라우저|폴더 열기|자세한 안내|^전체 반$|관리 프로그램|백업|복구|옮기|설치|최대화|최소화|잠금|잠그|^인쇄",RegexOptions.CultureInvariant);
+    static readonly Regex Skip=new("오류 신고|로그아웃|프로그램 종료|^닫기$|끝내기|업데이트|다시 시작|서버 중지|서버 멈춤|서버 시작|시간표 생성기|원격|메모장|브라우저|폴더 열기|자세한 안내|^전체 반$|관리 프로그램|백업|복구|옮기|설치|최대화|최소화|잠금|잠그|^인쇄",RegexOptions.CultureInvariant);
     // Pressed after everything else, because they change what the other screens look like or remove what they show.
     // Going back (‹ 시간표로, ‹ 돌아가기) waits too: pressed first, it left a page before any of its own buttons was tried,
     // so the swap board, the swap helper and the times kept out of trades were never visited.
     static readonly Regex Late=new("화면 색상|삭제|지우|초기화|회수|나가기|비활성|거절|취소|^‹|돌아가기",RegexOptions.CultureInvariant);
     // YY_SCREEN_TOUR_ONLY narrows the first window to the buttons whose name matches, to look at one part again.
     static readonly Regex? Only=Environment.GetEnvironmentVariable("YY_SCREEN_TOUR_ONLY") is{Length:>0} only?new Regex(only):null;
+    // YY_SCREEN_TOUR_DEEP=1 applies it in every window, to walk one path (say, a 특별실 day) to its end.
+    static readonly bool Deep=Environment.GetEnvironmentVariable("YY_SCREEN_TOUR_DEEP")=="1";
     static readonly Regex Agree=new("^(예|확인|닫기|나가기|버리기|저장 안 함)",RegexOptions.CultureInvariant);
     static readonly MethodInfo Click=typeof(ButtonBase).GetMethod("OnClick",BindingFlags.Instance|BindingFlags.NonPublic)!;
     const int MostPresses=700,MostAlike=14,MostPages=25,Deepest=3;
@@ -178,7 +180,7 @@ sealed class ScreenTour(string folder)
             foreach(var (element,kind) in Pressables(window))
             {
                 var label=(kind=="menu"?"오른쪽 메뉴 · ":"")+Label(element);var key=page+"|"+kind+"|"+label;
-                if(pressed.Contains(key)||touched.Contains(element)||Skip.IsMatch(label)||depth==0&&Only?.IsMatch(label)==false)continue;
+                if(pressed.Contains(key)||touched.Contains(element)||Skip.IsMatch(label)||(depth==0||Deep)&&Only?.IsMatch(label)==false)continue;
                 born.TryAdd(element,clock);
                 if(next is null||(Late.IsMatch(label)?0:1,born[element]).CompareTo((Late.IsMatch(next.Value.Label)?0:1,born[next.Value.Element]))>0)next=(element,kind,label,key);
             }

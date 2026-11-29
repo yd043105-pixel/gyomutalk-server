@@ -34,7 +34,8 @@ try{
  check('retired app and elective APIs are absent even for an authenticated administrator');
 
  const person=async username=>{await admin.request('admin/users','POST',{username,name:'가상 '+username,department:'가상부서',password,isAdmin:false,canBroadcast:false});return new Client(base).login(username);};
- const [a,b,c]=await Promise.all(['teacher-a','teacher-b','teacher-c'].map(person));
+ // A fourth teacher stays out of the surveys below, so three targets are not 'everyone' (the server account is no one).
+ const [a,b,c]=await Promise.all(['teacher-a','teacher-b','teacher-c','teacher-d'].map(person));
  const say=(who,room,body)=>who.request('chats/'+room+'/messages','POST',{clientId:randomUUID(),body,attachmentIds:[]});
  const room=(who,id)=>who.request('chats').then(rooms=>rooms.find(r=>r.id===id));
 

@@ -12,14 +12,20 @@ const sdk=existsSync('.tools/dotnet/dotnet.exe')?path.resolve('.tools/dotnet/dot
 const fixture=path.join(root,'.test-data','window-order-'+randomUUID()),output=path.join(root,'artifacts','window-order');mkdirSync(output,{recursive:true});
 const password='Test-'+randomUUID();const listener=net.createServer();await new Promise(r=>listener.listen(0,'127.0.0.1',r));const address='http://127.0.0.1:'+listener.address().port;await new Promise(r=>listener.close(r));
 let logs='',ui;
-const server=spawn(sdk,[path.join(services,'src/SchoolMessenger.Server/bin/Debug/net10.0/SchoolMessenger.Server.dll'),'--urls',address],{cwd:services,windowsHide:true,env:{...process.env,ASPNETCORE_ENVIRONMENT:'Development',School__DataDirectory:path.join(fixture,'server'),School__AdminPassword:password,FeedbackMail__Enabled:'false',Feedback__AutomaticReportsEnabled:'false',Operations__AlertMailEnabled:'false'}});
+const server=spawn(sdk,[path.join(services,'src/SchoolMessenger.Server/bin/Debug/net10.0/SchoolMessenger.Server.dll'),'--urls',address],{cwd:services,windowsHide:true,env:{...process.env,ASPNETCORE_ENVIRONMENT:'Development',School__DataDirectory:path.join(fixture,'server'),School__AdminPassword:password,Operations__AlertMailEnabled:'false'}});
 server.stdout.on('data',b=>logs+=b);server.stderr.on('data',b=>logs+=b);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 try{
   let ready=false;for(let i=0;i<200;i++){assert.equal(server.exitCode,null,logs);try{if((await fetch(address+'/health')).ok){ready=true;break;}}catch{}await pause(150);}assert.ok(ready,'Fixture did not start');
+  // The server account is no person of the school (not on the timetable or in the 조직도), so the program is checked
+  // as a teacher the server program made an administrator, the way a school runs it.
+  {const jar=new Map(),call=async(route,method='GET',body,csrf)=>{const r=await fetch(address+'/api/'+route,{method,headers:{Cookie:[...jar].map(([k,v])=>k+'='+v).join('; '),...(csrf?{'X-CSRF-TOKEN':csrf}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body&&JSON.stringify(body)});
+    for(const c of r.headers.getSetCookie()){const p=c.split(';')[0],i=p.indexOf('=');jar.set(p.slice(0,i),p.slice(i+1));}const text=await r.text();assert.ok(r.ok,route+' '+r.status+' '+text);return text?JSON.parse(text):null;};
+   let csrf=(await call('session')).csrfToken;await call('login','POST',{username:'admin',password,rememberLogin:false},csrf);csrf=(await call('session')).csrfToken;
+   await call('admin/users','POST',{username:'가상부장',name:'가상부장',department:'교무기획부',password,isAdmin:true,canBroadcast:true},csrf);}
   const db=new DatabaseSync(path.join(fixture,'server','school.db'));
   try {
-    const {Id:owner,Name:teacherName}=db.prepare("SELECT Id,Name FROM Users WHERE Username='admin'").get();
+    const {Id:owner,Name:teacherName}=db.prepare("SELECT Id,Name FROM Users WHERE Username='가상부장'").get();
     const id=()=>randomUUID().replaceAll('-',''),batch=id(),client=id();
     // A school-sized week: 18 classes and 48 teachers, so the swap board is checked at the size teachers really see.
     const rooms=Array.from({length:18},(_,c)=>({id:id(),name:`${Math.floor(c/6)+1}학년 ${c%6+1}반`,grade:Math.floor(c/6)+1}));
@@ -32,7 +38,7 @@ try{
     const payload={id:batch,revision:1,owner,clientId:client,kind:'base',year:monday.getUTCFullYear(),semester:2,start:date(0),end:date(27),date:null,fileName:'가상시간표.xlsx',publishedAt:Date.now(),withdrawn:false,cells};
     db.prepare('INSERT INTO TimetableBatches(Revision,Id,Owner,ClientId,Payload,Delivered) VALUES(1,?,?,?,?,1)').run(batch,owner,client,JSON.stringify(payload));
   } finally { db.close(); }
-  ui=spawn(sdk,[path.join(root,'src/SchoolMessenger.Desktop/bin/Debug/net10.0-windows/SchoolMessenger.dll'),'--verify-ui'],{cwd:root,windowsHide:true,env:{...process.env,SCHOOL_UI_SERVER:address,SCHOOL_UI_USER:'admin',SCHOOL_UI_PASSWORD:password,SCHOOL_UI_OUTPUT:path.join(output,'client-preview.png'),SCHOOL_UI_LOCALDIR:path.join(fixture,'client'),YY_WINDOW_ORDER_UI_ONLY:'1'}});
+  ui=spawn(sdk,[path.join(root,'src/SchoolMessenger.Desktop/bin/Debug/net10.0-windows/SchoolMessenger.dll'),'--verify-ui'],{cwd:root,windowsHide:true,env:{...process.env,SCHOOL_UI_SERVER:address,SCHOOL_UI_USER:'가상부장',SCHOOL_UI_PASSWORD:password,SCHOOL_UI_OUTPUT:path.join(output,'client-preview.png'),SCHOOL_UI_LOCALDIR:path.join(fixture,'client'),YY_WINDOW_ORDER_UI_ONLY:'1'}});
   let timeout;const code=await Promise.race([new Promise((resolve,reject)=>{ui.once('error',reject);ui.once('exit',resolve);}),new Promise(resolve=>{timeout=setTimeout(()=>resolve(-1),90000);})]);clearTimeout(timeout);
   assert.equal(code,0,existsSync('artifacts/ui-error.txt')?readFileSync('artifacts/ui-error.txt','utf8'):'Window order verification failed');
   const report=JSON.parse(readFileSync(path.join(output,'window-order-checks.json'),'utf8'));for(const check of report.checks)console.log('PASS '+check);console.log(report.checks.length+' native window order checks passed.');

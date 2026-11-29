@@ -71,9 +71,21 @@ public sealed partial class TimetableWindow
             find.IsEnabled = false; find.Content = "찾는 중…";
             try
             {
-                var found = await api.Send<TimetableSuggestion[]>(HttpMethod.Post, "api/timetable/swap-suggestions", new TimetableSuggestionRequest(dates, [], null, vacate));
-                var plan = await api.Send<TimetableSwapPlan>(HttpMethod.Post, "api/timetable/swap-plan", new TimetableSwapPlanRequest(dates, [], null));
-                var lessons = plan.Slots.ToDictionary(s => s.Position, s => s.Lesson);
+                TimetableSuggestion[] found; Dictionary<TimetablePosition, TimetableSlot> lessons; TimetableUnavailable[] marked;
+                // The search runs on this PC with the lessons the server sent; an older server still answers it itself.
+                if (await LocalEngine([], null) is { } engine)
+                {
+                    if (!engine.Data.Dates.Contains(date)) throw new InvalidOperationException("교체 도우미는 이번 주부터 2주 뒤까지의 수업일에 씁니다.");
+                    var result = await Task.Run(() => engine.Suggest(vacate));
+                    if (result.Problem is { } problem) throw new InvalidOperationException(problem);
+                    found = result.Plans; lessons = engine.Lessons.ToDictionary(l => l.Key, l => l.Value); marked = engine.Data.Unavailable;
+                }
+                else
+                {
+                    found = await api.Send<TimetableSuggestion[]>(HttpMethod.Post, "api/timetable/swap-suggestions", new TimetableSuggestionRequest(dates, [], null, vacate));
+                    var plan = await api.Send<TimetableSwapPlan>(HttpMethod.Post, "api/timetable/swap-plan", new TimetableSwapPlanRequest(dates, [], null));
+                    lessons = plan.Slots.ToDictionary(s => s.Position, s => s.Lesson); marked = plan.Unavailable ?? [];
+                }
                 if (found.Length == 0) { note.Text = what + Josa.Eul(what) + " 비울 교체안이 교체할 수 있는 범위 안에 없습니다. 교시를 줄이거나, 표에서 직접 옮기거나, 관련 선생님과 상의해 보세요."; return; }
                 // Ideas may reach into the weeks lessons trade across; their lessons are read a week at a time.
                 foreach (var week in found.SelectMany(f => f.Exchanges).SelectMany(e => new[] { e.First.Date, e.Second.Date }).Where(d => !dates.Contains(d))
@@ -129,7 +141,7 @@ public sealed partial class TimetableWindow
                         {
                             var me = api.Session!.User!.Id;
                             var open = dates.Where(d => string.CompareOrdinal(d, today) >= 0).ToArray();
-                            var times = (plan.Unavailable ?? []).Where(u => u.TeacherId == me && open.Contains(u.Date)).Select(u => new TimetableTime(u.Date, u.Period)).Concat(vacate).Distinct().ToArray();
+                            var times = marked.Where(u => u.TeacherId == me && open.Contains(u.Date)).Select(u => new TimetableTime(u.Date, u.Period)).Concat(vacate).Distinct().ToArray();
                             await api.Send<TimetableUnavailable[]>(HttpMethod.Put, "api/timetable/unavailable", new TimetableUnavailableUpdate(open, times));
                         }
                         var replaced = boardMoves.Count;

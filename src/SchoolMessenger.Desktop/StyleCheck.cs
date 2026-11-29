@@ -51,10 +51,18 @@ public static class StyleCheck
         foreach (Match m in IsoDate.Matches(text))
         {
             if (!DateTime.TryParseExact($"{m.Groups[1].Value}-{int.Parse(m.Groups[2].Value):00}-{int.Parse(m.Groups[3].Value):00}", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)) continue;
-            found.Add(new("날짜 표기", m.Value, day.ToString("yyyy. M. d.", CultureInfo.InvariantCulture) + "(" + day.ToString("ddd", CultureInfo.GetCultureInfo("ko-KR")) + ")"));
+            found.Add(new("날짜 표기", m.Value, Day(day)));
         }
         return found.DistinctBy(f => (f.Kind, f.Found)).ToArray();
     }
+
+    // ‘2026. 11. 20.(금)’: how a day is written in school notices, and how the AI is told what today is.
+    public static string Day(DateTime day) => day.ToString("yyyy. M. d.", CultureInfo.InvariantCulture) + "(" + day.ToString("ddd", CultureInfo.GetCultureInfo("ko-KR")) + ")";
+    static readonly Regex Written = new(@"(?<!\d)(20\d\d)\.\s?(\d{1,2})\.\s?(\d{1,2})\.?\s?\(([월화수목금토일])\)", RegexOptions.CultureInvariant);
+    // An AI can name the wrong weekday for a date; the calendar decides. Only the weekday letter is changed.
+    public static string FixWeekdays(string text) => Written.Replace(text, m =>
+        DateTime.TryParseExact($"{m.Groups[1].Value}-{int.Parse(m.Groups[2].Value):00}-{int.Parse(m.Groups[3].Value):00}", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
+            ? m.Value[..(m.Groups[4].Index - m.Index)] + day.ToString("ddd", CultureInfo.GetCultureInfo("ko-KR")) + m.Value[(m.Groups[4].Index - m.Index + 1)..] : m.Value);
 
     // The same advice for the AI, so ‘AI로 다듬기’ does not bring in what this check would flag.
     public const string Guide = " 다음은 쓰지 마세요: 줄표(—), 말줄임표, ‘좋은 질문이에요’·‘도움이 되셨길 바랍니다’ 같은 챗봇·아첨 말투, ‘획기적으로’·‘혁신적인’ 같은 과장어휘(숫자·사실로 쓰기), ‘결론적으로’·‘~할 때입니다’ 같은 결산 문장, ‘단순한 X를 넘어’, 비유 동사. 행정 한자어는 쉬운 말로 바꾸세요(익일→다음 날, 금일→오늘, 취합→모음, 송부→보냄, 제고→높임, 사료됩니다→생각합니다). 학부형·결손 가정·장애우 같은 차별 표현은 학부모·한부모 가정·장애인으로 쓰세요. 날짜는 ‘2026. 11. 20.(금)’, 시각은 ‘14:00’처럼 씁니다.";

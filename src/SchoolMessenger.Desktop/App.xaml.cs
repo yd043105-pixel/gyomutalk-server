@@ -36,7 +36,7 @@ public partial class App : System.Windows.Application
                 File.AppendAllText(log,$"{DateTimeOffset.Now:O} {error.Exception}{Environment.NewLine}{Environment.NewLine}");}catch(IOException){}catch(UnauthorizedAccessException){}
             if(e.Args.Any(a=>a.StartsWith("--verify",StringComparison.Ordinal)))return;
             error.Handled=true;
-            if(MainWindow is MainWindow main)main.StatusLabel.Text="처리하지 못한 오류가 있었습니다. 같은 문제가 계속되면 오류 신고로 알려 주세요.";
+            if(MainWindow is MainWindow main)main.StatusLabel.Text="처리하지 못한 오류가 있었습니다. 같은 문제가 계속되면 설정 → ‘오류 신고 · 개선 의견’으로 알려 주세요.";
         };
         WindowCorners.Register();
         Appearance.Apply(Appearance.Selected, Appearance.Glass); Ime.Watch();

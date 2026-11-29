@@ -35,6 +35,8 @@ public static class StaffAccounts
     public static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     public static bool LoginName(string? value) => value is {Length:>=2 and <=50} && Regex.IsMatch(value,"^[\\p{L}\\p{N}._-]+$");
     public static bool Position(string? value)=>value is not null&&value.Length<=50&&!value.Any(char.IsControl);
+    // 담임 학반: empty, or grade-class such as 3-1 or 1-12.
+    public static bool Homeroom(string? value)=>value is null||value.Length==0||System.Text.RegularExpressions.Regex.IsMatch(value,@"^[1-9]-[1-9][0-9]?$");
     public static void Audit(SqliteConnection db, SqliteTransaction tx, string actor, string action, string id)
     { using var c=Store.Command(db,"INSERT INTO OfficeAudit(ActorId,Action,ResourceId,CreatedAt) VALUES($actor,$action,$id,$now)",tx,("$actor",actor),("$action",action),("$id",id),("$now",Maintenance.Now));c.ExecuteNonQuery(); }
     static string Actor(HttpContext c)=>c.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
@@ -43,10 +45,10 @@ public static class StaffAccounts
     public const int FirstSignInDays=30;
     public static void Map(WebApplication app, RouteGroupBuilder admin, Store store, PasswordHasher<User> hasher)
     {
-        admin.MapGet("/staff",()=>store.Users().Select(u=>new{u.Id,u.Username,u.Name,u.Department,u.Position,u.Active,profile=Get(store,u.Id)}));
+        admin.MapGet("/staff",()=>store.Users().Select(u=>new{u.Id,u.Username,u.Name,u.Department,u.Position,u.Homeroom,u.Active,profile=Get(store,u.Id)}));
         admin.MapPost("/staff",IResult(StaffAccountRequest request,HttpContext context)=>
         {
-            if(!LoginName(request.LoginName)||string.IsNullOrWhiteSpace(request.Name)||request.Name.Length>50||string.IsNullOrWhiteSpace(request.Department)||request.Department.Length>50||!Position(request.Position)||!PasswordValid(request))return Error("로그인 이름(2~50자), 이름·부서·직책(50자)을 확인하세요. 공통 비밀번호는 12345678, 개별 임시 비밀번호는 8~128자입니다.");
+            if(!LoginName(request.LoginName)||string.IsNullOrWhiteSpace(request.Name)||request.Name.Length>50||string.IsNullOrWhiteSpace(request.Department)||request.Department.Length>50||!Position(request.Position)||!Homeroom(request.Homeroom?.Trim())||!PasswordValid(request))return Error("로그인 이름(2~50자), 이름·부서·직책(50자)과 담임 학반(예: 3-1)을 확인하세요. 공통 비밀번호는 12345678, 개별 임시 비밀번호는 8~128자입니다.");
             string? ip=null;
             if(!string.IsNullOrWhiteSpace(request.SeatIp)){if(!IPAddress.TryParse(request.SeatIp,out var address)||address.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork||IPAddress.IsLoopback(address)||address.Equals(IPAddress.Any)||address.Equals(IPAddress.Broadcast))return Error("좌석에는 유효한 IPv4 주소를 입력하세요.");ip=address.ToString();}
             var id=Guid.NewGuid().ToString("N");var expires=Maintenance.Now+FirstSignInDays*86_400_000L;
@@ -54,7 +56,7 @@ public static class StaffAccounts
             using var db=store.Open();using var tx=db.BeginTransaction(deferred:false);
             try
             {
-                using(var insert=Store.Command(db,"INSERT INTO Users(Id,Username,Name,Department,Position,PasswordHash,IsAdmin,CanBroadcast) VALUES($id,$login,$name,$department,$position,$hash,0,0)",tx,("$id",id),("$login",user.Username),("$name",user.Name),("$department",user.Department),("$position",request.Position.Trim()),("$hash",hasher.HashPassword(user,request.TemporaryPassword))))insert.ExecuteNonQuery();
+                using(var insert=Store.Command(db,"INSERT INTO Users(Id,Username,Name,Department,Position,Homeroom,PasswordHash,IsAdmin,CanBroadcast) VALUES($id,$login,$name,$department,$position,$homeroom,$hash,0,0)",tx,("$homeroom",(request.Homeroom??"").Trim()),("$id",id),("$login",user.Username),("$name",user.Name),("$department",user.Department),("$position",request.Position.Trim()),("$hash",hasher.HashPassword(user,request.TemporaryPassword))))insert.ExecuteNonQuery();
                 using(var insert=Store.Command(db,"INSERT INTO StaffProfiles(UserId,SeatIp,NeedsActivation,ActivationHash,ExpiresAt,SharedPassword) VALUES($id,$ip,1,NULL,$expiry,$shared)",tx,("$id",id),("$ip",ip),("$expiry",expires),("$shared",request.UseSharedPassword)))insert.ExecuteNonQuery();
                 Audit(db,tx,Actor(context),"staff.create",id);tx.Commit();return Results.Ok(new{id,expiresAt=expires});
             }

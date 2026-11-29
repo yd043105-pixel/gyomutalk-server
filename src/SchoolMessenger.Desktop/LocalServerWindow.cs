@@ -92,7 +92,8 @@ public sealed partial class LocalServerWindow:Window
             c.TrialFields.Visibility=trial?Visibility.Visible:Visibility.Collapsed;c.ProductionFields.Visibility=c.Mode.SelectedIndex==1?Visibility.Visible:Visibility.Collapsed;c.SimpleFields.Visibility=simple?Visibility.Visible:Visibility.Collapsed;
             // A simple-setup server can always get a new administrator password; the first one is set when it is created.
             var initialized=Initialized(c);
-            c.PasswordFields.Visibility=(trial&&!initialized)||simple?Visibility.Visible:Visibility.Collapsed;
+            // No administrator account is set up by hand: the server keeps its own and this program signs in with the server's key.
+            c.PasswordFields.Visibility=Visibility.Collapsed;
             if(c.PasswordLabel is not null&&c.PasswordNote is not null)
             {
                 c.PasswordLabel.Text=initialized?"새 관리자 비밀번호 · 바꿀 때만":"최초 관리자 비밀번호";

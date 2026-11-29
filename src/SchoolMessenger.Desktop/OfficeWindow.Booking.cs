@@ -7,19 +7,38 @@ namespace SchoolMessenger.Desktop;
 
 public sealed partial class OfficeWindow
 {
+    // A booking is by lesson (1~7교시, the grade decides the times) or, after the last lesson, by the clock (야간).
+    // period: a lesson to start on, 0 for the evening, null when nothing was picked.
     Task BookingEditor(JsonElement? existing,string? roomId=null,int? period=null,DateTime? day=null)
     {
-        Page();Button("예약 목록으로",()=>Load(true));body.Children.Add(Text(existing is null?"특별실 예약":"특별실 예약 변경",22));
+        Page();
+        var back=new Button{Content="‹  예약 현황으로",HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(-8,0,0,4)};back.SetResourceReference(StyleProperty,"SubtleButton");back.Click+=async(_,_)=>await Run(()=>Load(true));body.Children.Add(back);
+        body.Children.Add(Text(existing is null?"특별실 예약":"특별실 예약 변경",22));
+        var summary=AdminUi.Label("","Blue",13,true);var summaryBox=new Border{Child=summary,CornerRadius=new CornerRadius(10),Padding=new Thickness(14,10,14,10),Margin=new Thickness(0,8,0,4)};summaryBox.SetResourceReference(Border.BackgroundProperty,"Pale");body.Children.Add(summaryBox);
         var title=Field("예약 제목",existing?.GetProperty("title").GetString()??"");title.MaxLength=200;
         var start=existing is{} value?DateTimeOffset.FromUnixTimeMilliseconds(value.GetProperty("start").GetInt64()).ToOffset(SchoolDay.KoreaOffset):DateTimeOffset.UtcNow.ToOffset(SchoolDay.KoreaOffset).AddDays(1);
         var end=existing is{} last?DateTimeOffset.FromUnixTimeMilliseconds(last.GetProperty("end").GetInt64()).ToOffset(SchoolDay.KoreaOffset):start;
         var rooms=setup.GetProperty("rooms").EnumerateArray().Where(r=>r.GetProperty("active").GetBoolean()).Select(r=>new Choice(r.GetProperty("id").GetString()!,r.GetProperty("name").GetString()!)).ToArray();
         var room=new ComboBox{ItemsSource=rooms,SelectedIndex=rooms.Length>0?0:-1};if(roomId is not null)room.SelectedItem=rooms.FirstOrDefault(r=>r.Id==roomId);if(existing is{} previous)room.SelectedItem=rooms.FirstOrDefault(r=>r.Id==previous.GetProperty("roomId").GetString());
         var date=new DatePicker{SelectedDate=day??start.Date};
-        Pair(()=>Put("특별실",room),()=>Put("예약 날짜",date));
+        Pair(()=>Put("특별실",room),()=>Put("날짜",date));
+        // 교시로 / 야간: two choices side by side, the chosen one filled.
+        var night=existing is{} wasNight?SchoolDay.IsNight(wasNight.GetProperty("start").GetInt64()):period==0;
+        body.Children.Add(Text("시간"));
+        var modes=new StackPanel{Orientation=Orientation.Horizontal};var byLesson=new Button{Content="교시로",Margin=new Thickness(0,0,8,0),MinWidth=110};var byClock=new Button{Content="야간 · 시각 직접",MinWidth=130};
+        System.Windows.Automation.AutomationProperties.SetName(byLesson,"교시로 예약");System.Windows.Automation.AutomationProperties.SetName(byClock,"야간 시각으로 예약");modes.Children.Add(byLesson);modes.Children.Add(byClock);body.Children.Add(modes);
+        var lessonPanel=new StackPanel();var clockPanel=new StackPanel();body.Children.Add(lessonPanel);body.Children.Add(clockPanel);
+        column=lessonPanel;
         var grade=Put("학년 (3학년은 점심시간과 4교시가 다릅니다)",new ComboBox{ItemsSource=new[]{"1학년","2학년","3학년"},SelectedIndex=existing is{} old&&old.TryGetProperty("grade",out var g)?Math.Clamp(g.GetInt32()-1,0,2):0});
+        column=null;
         var first=new ComboBox{DisplayMemberPath="Label"};var lastPeriod=new ComboBox{DisplayMemberPath="Label"};
-        Pair(()=>Put("시작 교시",first),()=>Put("마지막 교시",lastPeriod));
+        var lessonPair=new Grid();lessonPair.ColumnDefinitions.Add(new ColumnDefinition());lessonPair.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(12)});lessonPair.ColumnDefinitions.Add(new ColumnDefinition());lessonPanel.Children.Add(lessonPair);
+        var a=new StackPanel();var b=new StackPanel();Grid.SetColumn(b,2);lessonPair.Children.Add(a);lessonPair.Children.Add(b);column=a;Put("시작 교시",first);column=b;Put("마지막 교시",lastPeriod);column=null;
+        var times=SchoolDay.NightTimes();var from=new ComboBox{ItemsSource=times[..^1]};var until=new ComboBox{ItemsSource=times[1..]};
+        var clockPair=new Grid();clockPair.ColumnDefinitions.Add(new ColumnDefinition());clockPair.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(12)});clockPair.ColumnDefinitions.Add(new ColumnDefinition());clockPanel.Children.Add(clockPair);
+        var c=new StackPanel();var d=new StackPanel();Grid.SetColumn(d,2);clockPair.Children.Add(c);clockPair.Children.Add(d);column=c;Put("시작 시각",from);column=d;Put("끝 시각",until);column=null;
+        from.SelectedItem=night&&existing is not null?start.ToString("HH:mm"):"18:00";until.SelectedItem=night&&existing is not null?end.ToString("HH:mm"):"20:00";
+        var rule=AdminUi.Label("","Faint",12);rule.TextWrapping=TextWrapping.Wrap;rule.Margin=new Thickness(0,10,0,0);body.Children.Add(rule);
         void Choices()
         {
             var periods=SchoolDay.Lessons(grade.SelectedIndex+1,7);var oldFirst=(first.SelectedItem as SchoolPeriod)?.Number;var oldLast=(lastPeriod.SelectedItem as SchoolPeriod)?.Number;
@@ -27,23 +46,41 @@ public sealed partial class OfficeWindow
             first.SelectedItem=periods.FirstOrDefault(p=>p.Number==oldFirst)??periods.FirstOrDefault(p=>p.Start==start.ToString("HH:mm"))??periods[0];
             lastPeriod.SelectedItem=periods.FirstOrDefault(p=>p.Number==oldLast)??periods.FirstOrDefault(p=>p.End==end.ToString("HH:mm"))??first.SelectedItem;
         }
-        grade.SelectionChanged+=(_,_)=>Choices();Choices();
-        if(period is{} chosenPeriod&&((SchoolPeriod[])first.ItemsSource).FirstOrDefault(p=>p.Number==chosenPeriod) is{} slot)first.SelectedItem=lastPeriod.SelectedItem=slot;
-        body.Children.Add(Text("최종 예약 종료는 7교시 16:40입니다. 조회·점심·청소·8교시·야간은 별도 예약할 수 없습니다. 여러 교시를 선택하면 중간 쉬는 시간도 예약 구간에 포함됩니다.",12));
-        var client=existing?.GetProperty("clientId").GetString()??Guid.NewGuid().ToString("N");
-        var actions=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,16,0,8)};body.Children.Add(actions);
-        void Action(string label,Func<Task> run){var b=AdminUi.Tone(new Button{Content=label,Margin=new Thickness(0,0,8,0)},label);b.Click+=async(_,_)=>await Run(run);actions.Children.Add(b);}
-        Action("특별실 예약 저장",async()=>
+        grade.SelectionChanged+=(_,_)=>{Choices();Summary();};Choices();
+        if(period is{} chosenPeriod and >0&&((SchoolPeriod[])first.ItemsSource).FirstOrDefault(p=>p.Number==chosenPeriod) is{} slot)first.SelectedItem=lastPeriod.SelectedItem=slot;
+        void Mode(bool clock)
         {
-            if(date.SelectedDate is not{} selected||room.SelectedItem is not Choice chosen||first.SelectedItem is not SchoolPeriod a||lastPeriod.SelectedItem is not SchoolPeriod b||a.Number>b.Number)throw new InvalidOperationException("날짜·특별실·교시 순서를 확인하세요.");
-            var packet=new OfficeBookingRequest(client,chosen.Id,title.Text,SchoolDay.Timestamp(selected,a.Start),SchoolDay.Timestamp(selected,b.End),existing?.GetProperty("revision").GetInt32()??0,grade.SelectedIndex+1);
-            await api.Send<JsonElement>(HttpMethod.Post,"api/office/bookings"+(existing is{} old?"/"+old.GetProperty("id").GetString():""),packet);await Load(true);
-        });
+            night=clock;lessonPanel.Visibility=clock?Visibility.Collapsed:Visibility.Visible;clockPanel.Visibility=clock?Visibility.Visible:Visibility.Collapsed;
+            byLesson.SetResourceReference(StyleProperty,clock?"SubtleButton":"PrimaryButton");byClock.SetResourceReference(StyleProperty,clock?"PrimaryButton":"SubtleButton");
+            rule.Text=clock?"야간은 7교시가 끝난 "+SchoolDay.NightFrom+"부터 "+SchoolDay.NightUntil+"까지 10분 단위로 정합니다.":"1~7교시 가운데 고릅니다. 여러 교시를 고르면 중간 쉬는 시간도 예약에 들어갑니다.";Summary();
+        }
+        void Summary()
+        {
+            var when=date.SelectedDate is{} selected?selected.ToString("M월 d일(ddd)",Korean):"날짜를 고르세요";
+            var time=night?$"{from.SelectedItem}–{until.SelectedItem}":first.SelectedItem is SchoolPeriod x&&lastPeriod.SelectedItem is SchoolPeriod y?(x.Number==y.Number?x.Name:x.Name+"~"+y.Name)+$" · {x.Start}–{y.End}":"";
+            summary.Text=string.Join(" · ",new[]{when,time,(room.SelectedItem as Choice)?.Name??""}.Where(s=>s.Length>0));
+        }
+        byLesson.Click+=(_,_)=>Mode(false);byClock.Click+=(_,_)=>Mode(true);
+        foreach(var box in new System.Windows.Controls.Primitives.Selector[]{room,first,lastPeriod,from,until})box.SelectionChanged+=(_,_)=>Summary();date.SelectedDateChanged+=(_,_)=>Summary();
+        Mode(night);
+        var client=existing?.GetProperty("clientId").GetString()??Guid.NewGuid().ToString("N");
+        var actions=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,18,0,8)};body.Children.Add(actions);
+        Button Action(string label,Func<Task> run,string style){var button=new Button{Content=label,Margin=new Thickness(0,0,8,0),MinWidth=120};button.SetResourceReference(StyleProperty,style);button.Click+=async(_,_)=>await Run(run);actions.Children.Add(button);return button;}
+        Action(existing is null?"예약하기":"변경 저장",async()=>
+        {
+            if(date.SelectedDate is not{} selected||room.SelectedItem is not Choice chosen)throw new InvalidOperationException("날짜와 특별실을 고르세요.");
+            string begin,finish;
+            if(night){if(from.SelectedItem is not string f||until.SelectedItem is not string u||string.CompareOrdinal(f,u)>=0)throw new InvalidOperationException("끝 시각을 시작 시각보다 늦게 정하세요.");begin=f;finish=u;}
+            else{if(first.SelectedItem is not SchoolPeriod x||lastPeriod.SelectedItem is not SchoolPeriod y||x.Number>y.Number)throw new InvalidOperationException("마지막 교시를 시작 교시와 같거나 뒤로 고르세요.");begin=x.Start;finish=y.End;}
+            var packet=new OfficeBookingRequest(client,chosen.Id,title.Text,SchoolDay.Timestamp(selected,begin),SchoolDay.Timestamp(selected,finish),existing?.GetProperty("revision").GetInt32()??0,grade.SelectedIndex+1);
+            await api.Send<JsonElement>(HttpMethod.Post,"api/office/bookings"+(existing is{} old?"/"+old.GetProperty("id").GetString():""),packet);
+            officeDate=selected.Date;bookingDay=true;await Load(true);
+        },"PrimaryButton");
         if(existing is{} current)Action("예약 취소",async()=>
         {
             if(Notice.Show(InteractionOwner,"이 특별실 예약을 취소할까요?","예약 취소",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
             await api.Send<JsonElement>(HttpMethod.Post,"api/office/bookings/"+current.GetProperty("id").GetString()+"/cancel",new OfficeRevision(current.GetProperty("revision").GetInt32()));await Load(true);
-        });
+        },"DangerButton");
         return Task.CompletedTask;
     }
 }

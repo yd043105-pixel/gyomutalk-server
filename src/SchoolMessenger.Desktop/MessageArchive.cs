@@ -158,8 +158,9 @@ public sealed class MessageArchive(string root,Api api)
                     case "NewMessage" or "SentMessage":await Keep(entry.GetProperty("resourceId").GetString()!);break;
                     case "ChatChanged":try{await KeepRoom(entry.GetProperty("resourceId").GetString()!);}catch(ApiRequestException){}break;
                 }
-            cursor=changes.GetProperty("cursor").GetInt64();
-            var temporary=cursorPath+".tmp";File.WriteAllText(temporary,cursor.ToString(System.Globalization.CultureInfo.InvariantCulture));File.Move(temporary,cursorPath,true);
+            var next=changes.GetProperty("cursor").GetInt64();
+            // Written only when it moves: a file rewritten every few seconds keeps the PC's virus scanner busy.
+            if(next!=cursor){cursor=next;var temporary=cursorPath+".tmp";File.WriteAllText(temporary,cursor.ToString(System.Globalization.CultureInfo.InvariantCulture));File.Move(temporary,cursorPath,true);}
             if(!changes.GetProperty("hasMore").GetBoolean())break;
         }
         var me=api.Session!.User!.Id;

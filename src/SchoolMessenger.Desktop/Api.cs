@@ -62,8 +62,12 @@ public sealed class Api : IDisposable
         try { return (await Send<string[]>(HttpMethod.Post,"api/attachments/staged/check",ids)).ToHashSet(); }
         catch(ApiRequestException error)when(error.StatusCode==HttpStatusCode.NotFound){return ids.ToHashSet();}
     }
+    // How many requests this program made, by route (the idle measurement reads it; nothing else does).
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> Requests = new();
+    static void Counted(string path) => Requests.AddOrUpdate(path.Split('?')[0], 1, (_, n) => n + 1);
     public async Task<T> Get<T>(string path, CancellationToken cancellationToken = default)
     {
+        Counted(path);
         using var response = await Http.GetAsync(path, cancellationToken);
         await Check(response);
         return (await response.Content.ReadFromJsonAsync<T>(Json))!;
@@ -71,6 +75,7 @@ public sealed class Api : IDisposable
     public async Task<T> Send<T>(HttpMethod method, string path, object? value = null, HttpContent? content = null)
     {
         if (Session is null) await RefreshSession();
+        Counted(path);
         using var request = new HttpRequestMessage(method, path);
         request.Headers.Add("X-CSRF-TOKEN", Session!.CsrfToken);
         request.Content = content ?? JsonContent.Create(value ?? new { });
@@ -79,6 +84,16 @@ public sealed class Api : IDisposable
         if (response.Content.Headers.ContentLength == 0) return default!;
         var text = await response.Content.ReadAsStringAsync();
         return string.IsNullOrEmpty(text) ? default! : JsonSerializer.Deserialize<T>(text, Json)!;
+    }
+    // The administrator program on the server PC: the key the local server keeps in its data folder instead of a password.
+    public async Task LocalAdmin(string key)
+    {
+        if (Session is null) await RefreshSession();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "api/local-admin") { Content = JsonContent.Create(new { }) };
+        request.Headers.Add("X-CSRF-TOKEN", Session!.CsrfToken); request.Headers.Add("X-Local-Admin-Key", key);
+        using var response = await Http.SendAsync(request);
+        await Check(response);
+        await RefreshSession();
     }
     public async Task Login(string username, string password, bool rememberLogin = false)
     {
@@ -139,7 +154,7 @@ internal sealed class ApiRequestException(HttpStatusCode status,string message):
 {public HttpStatusCode StatusCode{get;}=status;}
 public record UserInfo(string Id, string Username, string Name, string Department, bool IsAdmin, bool CanBroadcast, bool Active, bool ActivationRequired=false, string? SeatIp=null,string Position="",bool SharedPassword=false,bool PasswordChangeRequired=false);
 public record Session(string SchoolName, string CsrfToken, UserInfo? User,long AttachmentLimitBytes=AttachmentLimits.Message);
-public record Person(string Id, string Name, string Department, bool Online,string Position="",bool Away=false,bool Mobile=false)
+public record Person(string Id, string Name, string Department, bool Online,string Position="",bool Away=false,bool Mobile=false,string Homeroom="")
 {
     public string Label => $"{Name} · {Department}";
     public bool Selected { get; set; }

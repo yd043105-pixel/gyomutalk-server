@@ -83,9 +83,9 @@ public sealed partial class TimetableWindow
         // How far apart traded lessons may be, for the whole school. A server without the setting shows no choice.
         if (CanManageSchedule && setup.TryGetProperty("swapWeeks", out var range) && range.ValueKind == JsonValueKind.Number)
         {
-            (int Weeks, string Label)[] choices = [(0, "같은 주만"), (1, "다음 주까지"), (2, "2주 뒤까지"), (3, "3주 뒤까지"), (4, "4주 뒤까지")];
+            (int Weeks, string Label)[] choices = [(0, "같은 주만"), (1, "다음 주까지"), (2, "다다음 주까지 · 기본")];
             var label = AdminUi.Label("교체할 수 있는 범위", "Muted", 12); label.VerticalAlignment = VerticalAlignment.Center; label.Margin = new Thickness(8, 0, 6, 8);
-            var weeks = new ComboBox { ItemsSource = choices.Select(c => c.Label).ToArray(), Width = 130, Margin = new Thickness(0, 0, 8, 8), VerticalAlignment = VerticalAlignment.Center,
+            var weeks = new ComboBox { ItemsSource = choices.Select(c => c.Label).ToArray(), Width = 170, Margin = new Thickness(0, 0, 8, 8), VerticalAlignment = VerticalAlignment.Center,
                 SelectedIndex = Array.FindIndex(choices, c => c.Weeks == range.GetInt32()), ToolTip = "선생님들이 수업 교체에서 몇 주 떨어진 수업끼리 바꿀 수 있는지 정합니다." };
             System.Windows.Automation.AutomationProperties.SetName(weeks, "교체할 수 있는 범위");
             weeks.SelectionChanged += async (_, _) => await Run(async () =>
@@ -140,6 +140,9 @@ public sealed partial class TimetableWindow
                 panel.Children.Add(Text("선행 · " + label, 12));
             }
             if (swap.Reason.Length > 0) panel.Children.Add(Text("사유 · " + swap.Reason, 12));
+            // The server says why a waiting request can no longer be approved, and what to do instead.
+            if (swap.Hold is { Length: > 0 } hold)
+            { var held = Text($"승인할 수 없음 · {hold} 반려하거나 신청을 취소한 뒤 다시 신청하세요.", 12); held.SetResourceReference(TextBlock.ForegroundProperty, "Danger"); panel.Children.Add(held); }
             if (swap.ReviewedAt is { } reviewed)
                 panel.Children.Add(Text($"{swap.ReviewerName} · {DateTimeOffset.FromUnixTimeMilliseconds(reviewed).ToOffset(SchoolDay.KoreaOffset):yyyy-MM-dd HH:mm}", 12));
             if (swap.Status is "pending" or "review")

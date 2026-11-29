@@ -1,6 +1,7 @@
 namespace SchoolMessenger.Contracts;
 
-public record StaffAccountRequest(string LoginName, string Name, string Department, string? SeatIp, string TemporaryPassword,string Position="",bool UseSharedPassword=false);
+// Homeroom: the class a homeroom teacher has, written grade-class like "3-1"; empty for everyone else.
+public record StaffAccountRequest(string LoginName, string Name, string Department, string? SeatIp, string TemporaryPassword,string Position="",bool UseSharedPassword=false,string Homeroom="");
 public record StaffSeatRequest(string? SeatIp);
 // Earlier programs also send a number and an agreement to terms; neither is asked for any more.
 public record StaffActivation(string NewPassword);

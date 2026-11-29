@@ -36,8 +36,11 @@ function client(){
 
 try{
  await start();
- let sender=client(),other=client(),self=await sender.login('admin');
- await sender.json('admin/users',{username:'other',name:'가상 사용자',department:'시험',password,isAdmin:false,canBroadcast:false});await other.login('other');
+ // The server account is no person of the school: the sender is a teacher made an administrator, writing to themself.
+ const root=client();await root.login('admin');
+ await root.json('admin/users',{username:'sender',name:'가상 관리 교사',department:'시험',password,isAdmin:true,canBroadcast:true});
+ await root.json('admin/users',{username:'other',name:'가상 사용자',department:'시험',password,isAdmin:false,canBroadcast:false});
+ let sender=client(),other=client(),self=await sender.login('sender');await other.login('other');
  const GiB=2**30,policy='attachments/policy',setting='admin/attachment-policy';
  const getLimit=async client=>(await (await client.call(policy)).json()).maxBytes;
  const change=(actor,limitGiB)=>actor.call(setting,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({limitGiB})});
@@ -46,7 +49,7 @@ try{
  assert.equal((await change(sender,11)).status,400);
  assert.equal((await change(sender,3)).status,200);
  assert.equal(await getLimit(other),3*GiB);
- await stop();await start();sender=client();other=client();self=await sender.login('admin');await other.login('other');
+ await stop();await start();sender=client();other=client();self=await sender.login('sender');await other.login('other');
  assert.equal(await getLimit(sender),3*GiB);
  console.log('PASS only an administrator can set 2–10 GiB and the selected school limit survives a restart');
 

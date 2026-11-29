@@ -26,9 +26,27 @@ public sealed partial class OfficeWindow:Window
         // The administrator pages are drawn with the administrator program's styles; opened from the teacher program they bring those styles along.
         if(administration&&owner is not LocalServerWindow){Resources=new ResourceDictionary();Resources.MergedDictionaries.Add(owner.Resources);Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("/AdminTheme.xaml",UriKind.Relative)});}else Resources=owner.Resources;
         Title=administration?"교직원 · 학교 운영 관리":"교무톡 · 학사일정 · 특별실";Width=960;Height=780;MinHeight=500;MinWidth=700;FontSize=13;Style=(Style)FindResource("SchoolWindow");
-        WindowStartupLocation=WindowStartupLocation.CenterOwner;var dock=new DockPanel();DockPanel.SetDock(error,Dock.Bottom);dock.Children.Add(error);surface.Child=new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};if(owner is LocalServerWindow)error.Margin=new Thickness(0,10,0,0);else dock.SetResourceReference(BackgroundProperty,administration?"Soft":"Surface");dock.Children.Add(surface);Content=dock;Page();var initialized=false;dock.Loaded+=async(_,_)=>{if(initialized)return;initialized=true;await Run(async()=>{if(!administration){await Load(false);return;}switch(page){case "staff":await StaffList();break;case "rooms":setup=await api.Get<JsonElement>("api/office/setup");await Rooms();break;case "calendar":await Load(false);break;case "audit":await Audit();break;default:await Administration();break;}});};
+        WindowStartupLocation=WindowStartupLocation.CenterOwner;var dock=new DockPanel();DockPanel.SetDock(error,Dock.Bottom);dock.Children.Add(error);if(administration&&owner is not LocalServerWindow)AddTabs(dock);surface.Child=new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};if(owner is LocalServerWindow)error.Margin=new Thickness(0,10,0,0);else dock.SetResourceReference(BackgroundProperty,administration?"Soft":"Surface");dock.Children.Add(surface);Content=dock;Page();var initialized=false;dock.Loaded+=async(_,_)=>{if(initialized)return;initialized=true;await Run(async()=>{if(!administration){await Load(false);return;}switch(page){case "staff":await StaffList();break;case "roster":await EditRosterFolders();break;case "rooms":setup=await api.Get<JsonElement>("api/office/setup");await Rooms();break;case "calendar":await Load(false);break;case "audit":await Audit();break;default:await Administration();break;}});};
     }
     readonly Border surface=new(){CornerRadius=new CornerRadius(10)};
+    // Opened from the teacher messenger the administrator pages have no rail, so every page is a tab along the top and none is hidden behind another.
+    readonly WrapPanel adminTabs=new(){Margin=new Thickness(20,10,20,0)};
+    readonly System.Collections.Generic.Dictionary<string,Button> tabButtons=[];
+    bool Tabbed=>adminTabs.Parent is not null;
+    // A page with unsaved changes asks before a tab takes the teacher elsewhere.
+    Func<bool>? leaving;
+    void AddTabs(DockPanel dock)
+    {
+        foreach(var (key,label,open) in new (string,string,Func<Task>)[]{("staff","교직원·권한",StaffList),("roster","조직도",EditRosterFolders),("register","등록·승인",Administration),
+            ("calendar","학사일정·특별실",()=>Load(false)),("rooms","특별실 관리",async()=>{setup=await api.Get<JsonElement>("api/office/setup");await Rooms();}),("audit","운영 기록",Audit)})
+        {
+            var tab=new Button{Content=label};tab.SetResourceReference(StyleProperty,"TabButton");System.Windows.Automation.AutomationProperties.SetName(tab,label+" 탭");
+            tab.Click+=async(_,_)=>{if(leaving?.Invoke()==false)return;await Run(open);};tabButtons[key]=tab;adminTabs.Children.Add(tab);
+        }
+        var line=new Border{Height=1};line.SetResourceReference(Border.BackgroundProperty,"Line");
+        var head=new StackPanel();head.Children.Add(adminTabs);head.Children.Add(line);DockPanel.SetDock(head,Dock.Top);dock.Children.Add(head);
+    }
+    void Mark(string key){leaving=null;foreach(var (name,tab) in tabButtons)tab.Tag=name==key?"selected":null;}
     // Every page starts here: most pages sit on a card, the member directory draws its own table and panel.
     void Page(bool card=true)
     {
@@ -52,10 +70,12 @@ public sealed partial class OfficeWindow:Window
     async Task Run(Func<Task> action){if(busy)return;busy=true;body.IsEnabled=false;error.Text="";try{await action();}catch(Exception e){error.Text=e.Message;}finally{busy=false;body.IsEnabled=true;}}
     static string Date(JsonElement row,string key)=>DateTimeOffset.FromUnixTimeMilliseconds(row.GetProperty(key).GetInt64()).ToOffset(TimeSpan.FromHours(9)).ToString("M/d HH:mm");
     DateTime officeDate=DateTime.UtcNow.AddHours(9).Date;
+    // 특별실 예약 opens on the month; a day is opened from it and leads back to it.
+    bool bookingDay;
     async Task Load(bool bookings)
     {
         // A school that uses only the calendar or only the rooms gets that one page without tabs.
-        var both=administration||feature("calendar")&&feature("rooms");if(!both)bookings=feature("rooms");
+        var both=administration||feature("calendar")&&feature("rooms");if(!both)bookings=feature("rooms");Mark("calendar");
         setup=await api.Get<JsonElement>("api/office/setup");Page(false);if(!Embedded)body.Margin=new Thickness(24,16,24,16);
         var head=new DockPanel();var canAdd=!bookings||setup.GetProperty("rooms").EnumerateArray().Any(r=>r.GetProperty("active").GetBoolean());
         if(canAdd){var add=new Button{Content=bookings?"특별실 예약하기":"학교 일정 등록",VerticalAlignment=VerticalAlignment.Bottom};add.SetResourceReference(StyleProperty,"PrimaryButton");add.Click+=async(_,_)=>await Run(()=>Editor(bookings,null));DockPanel.SetDock(add,Dock.Right);head.Children.Add(add);}
@@ -64,11 +84,13 @@ public sealed partial class OfficeWindow:Window
         var rule=new Border{Height=1,Margin=new Thickness(Embedded?0:-24,0,Embedded?0:-24,12)};
         var tabs=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(-4,Embedded?10:4,0,0)};void Tab(string label,bool on,bool target){var t=new Button{Content=label,Tag=on?"selected":null};t.SetResourceReference(StyleProperty,"TabButton");t.Click+=async(_,_)=>await Run(()=>Load(target));tabs.Children.Add(t);}
         Tab("학사일정",!bookings,false);Tab("특별실 예약",bookings,true);if(both)body.Children.Add(tabs);else rule.Margin=new Thickness(Embedded?0:-24,10,Embedded?0:-24,12);rule.SetResourceReference(Border.BackgroundProperty,"Line");body.Children.Add(rule);
+        var daily=bookings&&bookingDay;
+        if(daily){var back=new Button{Content="‹  예약 달력으로",HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(-8,0,0,4)};back.SetResourceReference(StyleProperty,"SubtleButton");back.Click+=async(_,_)=>await Run(()=>{bookingDay=false;return Load(true);});body.Children.Add(back);}
         var nav=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,0,12)};body.Children.Add(nav);
         Button Step(string text,string name,Func<DateTime> next){var b=new Button{Content=text,Width=text.Length==1?32:double.NaN,FontSize=text.Length==1?18:13,Padding=text.Length==1?new Thickness(0):new Thickness(12,6,12,6),HorizontalContentAlignment=HorizontalAlignment.Center,ToolTip=name};b.SetResourceReference(StyleProperty,"SubtleButton");System.Windows.Automation.AutomationProperties.SetName(b,name);b.Click+=async(_,_)=>await Run(async()=>{officeDate=next();await Load(bookings);});return b;}
-        var title=AdminUi.Heading(bookings?officeDate.ToString("M월 d일 dddd",Korean):officeDate.ToString("yyyy년 M월",Korean));title.VerticalAlignment=VerticalAlignment.Center;title.Margin=new Thickness(4,0,4,0);
-        nav.Children.Add(Step("‹","이전",()=>bookings?officeDate.AddDays(-1):officeDate.AddMonths(-1)));nav.Children.Add(title);nav.Children.Add(Step("›","다음",()=>bookings?officeDate.AddDays(1):officeDate.AddMonths(1)));nav.Children.Add(Step("오늘","오늘",()=>DateTime.UtcNow.AddHours(9).Date));
-        if(bookings)await BookingGrid();else await MonthGrid();
+        var title=AdminUi.Heading(daily?officeDate.ToString("M월 d일 dddd",Korean):officeDate.ToString("yyyy년 M월",Korean));title.VerticalAlignment=VerticalAlignment.Center;title.Margin=new Thickness(4,0,4,0);
+        nav.Children.Add(Step("‹","이전",()=>daily?officeDate.AddDays(-1):officeDate.AddMonths(-1)));nav.Children.Add(title);nav.Children.Add(Step("›","다음",()=>daily?officeDate.AddDays(1):officeDate.AddMonths(1)));nav.Children.Add(Step("오늘","오늘",()=>DateTime.UtcNow.AddHours(9).Date));
+        if(!bookings)await MonthGrid();else if(daily)await BookingGrid();else await BookingMonth();
     }
     static readonly CultureInfo Korean=CultureInfo.GetCultureInfo("ko-KR");
     static readonly ControlTemplate Plain=new(typeof(Button)){VisualTree=new FrameworkElementFactory(typeof(ContentPresenter))};
@@ -105,31 +127,85 @@ public sealed partial class OfficeWindow:Window
         var frame=new Border{Child=grid,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(10),ClipToBounds=true};frame.SetResourceReference(Border.BorderBrushProperty,"Line");frame.SetResourceReference(Border.BackgroundProperty,"Surface");body.Children.Add(frame);
         {var note=AdminUi.Label(manager?"일정을 누르면 바꾸거나 취소할 수 있습니다.":"내가 등록한 일정을 누르면 바꾸거나 취소할 수 있습니다.","Faint",11);note.Margin=new Thickness(0,8,0,0);body.Children.Add(note);}
     }
+    // The month of bookings: each day shows how many rooms are taken; a day opens its rooms.
+    async Task BookingMonth()
+    {
+        var first=new DateTime(officeDate.Year,officeDate.Month,1);
+        var rows=(await api.Get<JsonElement>("api/office/bookings?from="+first.ToString("yyyy-MM-dd")+"&to="+first.AddMonths(1).ToString("yyyy-MM-dd"))).EnumerateArray().ToArray();
+        if(!setup.GetProperty("rooms").EnumerateArray().Any(r=>r.GetProperty("active").GetBoolean())){body.Children.Add(AdminUi.Empty("아직 등록된 특별실이 없습니다","관리자가 특별실을 등록하면 여기에서 예약할 수 있습니다."));return;}
+        var me=setup.GetProperty("userId").GetString();
+        var count=rows.GroupBy(b=>KoreaTime(b,"start").Date).ToDictionary(g=>g.Key,g=>(All:g.Count(),Mine:g.Count(b=>b.GetProperty("ownerId").GetString()==me)));
+        var today=DateTime.UtcNow.AddHours(9).Date;var start=first.AddDays(-(int)first.DayOfWeek);var weeks=(int)Math.Ceiling((first.AddMonths(1)-start).TotalDays/7);
+        var grid=new Grid();for(var d=0;d<7;d++)grid.ColumnDefinitions.Add(new ColumnDefinition());grid.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});for(var w=0;w<weeks;w++)grid.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto,MinHeight=84});
+        string[] names=["일","월","화","수","목","금","토"];
+        for(var d=0;d<7;d++){var label=AdminUi.Label(names[d],d==0?"Danger":d==6?"Blue":"Muted",12);label.HorizontalAlignment=HorizontalAlignment.Center;var cell=new Border{Child=label,Padding=new Thickness(0,8,0,8)};cell.SetResourceReference(Border.BackgroundProperty,"Subtle");Grid.SetColumn(cell,d);grid.Children.Add(cell);}
+        for(var w=0;w<weeks;w++)for(var d=0;d<7;d++)
+        {
+            var date=start.AddDays(w*7+d);var frame=new Border{BorderThickness=new Thickness(0,1,d<6?1:0,0)};frame.SetResourceReference(Border.BorderBrushProperty,"Line");Grid.SetRow(frame,w+1);Grid.SetColumn(frame,d);grid.Children.Add(frame);
+            if(date.Month!=first.Month)continue;
+            var stack=new StackPanel{Margin=new Thickness(10,8,10,8)};
+            if(date==today){var number=AdminUi.Label(date.Day.ToString(),"OnAccent",12,true);number.HorizontalAlignment=HorizontalAlignment.Center;number.VerticalAlignment=VerticalAlignment.Center;
+                var circle=new Border{Width=24,Height=24,CornerRadius=new CornerRadius(12),Child=number,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(-5,-4,0,0)};circle.SetResourceReference(Border.BackgroundProperty,"Blue");stack.Children.Add(circle);}
+            else stack.Children.Add(AdminUi.Label(date.Day.ToString(),d==0?"Danger":d==6?"Blue":"Ink",13,true));
+            if(count.TryGetValue(date,out var n))
+            {
+                var badge=new Border{CornerRadius=new CornerRadius(8),Padding=new Thickness(8,2,8,2),Margin=new Thickness(0,8,0,0),HorizontalAlignment=HorizontalAlignment.Left,Child=AdminUi.Label("예약 "+n.All+"건","Blue",11,true)};badge.SetResourceReference(Border.BackgroundProperty,"Pale");stack.Children.Add(badge);
+                if(n.Mine>0){var mine=AdminUi.Label("내 예약 "+n.Mine+"건","Muted",11);mine.Margin=new Thickness(2,4,0,0);stack.Children.Add(mine);}
+            }
+            // The whole day is one button: easy to hit, and reached by the keyboard and the screen tour.
+            var day=date;var open=new Button{Content=stack,Template=Plain,Cursor=System.Windows.Input.Cursors.Hand,HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Top,Opacity=date<today?0.55:1,
+                ToolTip=date.ToString("M월 d일 dddd",Korean)+(count.TryGetValue(date,out var c)?" · 예약 "+c.All+"건":" · 예약 없음")};
+            System.Windows.Automation.AutomationProperties.SetName(open,date.ToString("M월 d일",Korean)+" 특별실 예약 보기");
+            open.Click+=async(_,_)=>await Run(()=>{officeDate=day;bookingDay=true;return Load(true);});
+            frame.Child=open;
+        }
+        var shell=new Border{Child=grid,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(12),ClipToBounds=true};shell.SetResourceReference(Border.BorderBrushProperty,"Line");shell.SetResourceReference(Border.BackgroundProperty,"Surface");body.Children.Add(shell);
+        var note=AdminUi.Label("날짜를 누르면 그날 특별실별 예약 현황이 열리고, 빈 칸을 눌러 예약합니다. 7교시 뒤 야간도 시각을 정해 예약할 수 있습니다.","Faint",11);note.Margin=new Thickness(0,8,0,0);body.Children.Add(note);
+    }
+    // One day: rooms down, 1~7교시 and 야간 across. A taken cell shows who and what; an empty one opens the booking form.
     async Task BookingGrid()
     {
         var rows=(await api.Get<JsonElement>("api/office/bookings?from="+officeDate.ToString("yyyy-MM-dd")+"&to="+officeDate.AddDays(1).ToString("yyyy-MM-dd"))).EnumerateArray().ToArray();
         var rooms=setup.GetProperty("rooms").EnumerateArray().Where(r=>r.GetProperty("active").GetBoolean()).ToArray();
         if(rooms.Length==0){body.Children.Add(AdminUi.Empty("아직 등록된 특별실이 없습니다","관리자가 특별실을 등록하면 여기에서 예약할 수 있습니다."));return;}
-        var grid=new Grid();grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(120)});for(var p=1;p<=7;p++)grid.ColumnDefinitions.Add(new ColumnDefinition());for(var r=0;r<=rooms.Length;r++)grid.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
-        void Head(string text,int column){var label=AdminUi.Label(text,"Muted",12);label.HorizontalAlignment=column==0?HorizontalAlignment.Left:HorizontalAlignment.Center;var cell=new Border{Child=label,Padding=new Thickness(12,8,12,8)};cell.SetResourceReference(Border.BackgroundProperty,"Subtle");Grid.SetColumn(cell,column);grid.Children.Add(cell);}
-        Head("특별실",0);for(var p=1;p<=7;p++)Head(p+"교시",p);
+        var grid=new Grid();grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(120)});for(var p=1;p<=8;p++)grid.ColumnDefinitions.Add(new ColumnDefinition{Width=p==8?new GridLength(1.6,GridUnitType.Star):new GridLength(1,GridUnitType.Star)});for(var r=0;r<=rooms.Length;r++)grid.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+        void Head(string text,string? time,int column){var stack=new StackPanel{HorizontalAlignment=column==0?HorizontalAlignment.Left:HorizontalAlignment.Center};stack.Children.Add(AdminUi.Label(text,"Ink",12,true));if(time is not null){var t=AdminUi.Label(time,"Faint",10);t.HorizontalAlignment=HorizontalAlignment.Center;stack.Children.Add(t);}var cell=new Border{Child=stack,Padding=new Thickness(12,8,12,8)};cell.SetResourceReference(Border.BackgroundProperty,"Subtle");Grid.SetColumn(cell,column);grid.Children.Add(cell);}
+        Head("특별실",null,0);foreach(var lesson in SchoolDay.Lessons(1,7))Head(lesson.Name,lesson.Start,lesson.Number);Head("야간",SchoolDay.NightFrom+"~",8);
         var me=setup.GetProperty("userId").GetString();var manage=setup.GetProperty("roomManager").GetBoolean();
+        static int Grade(JsonElement b)=>b.TryGetProperty("grade",out var g)&&g.ValueKind==JsonValueKind.Number&&g.GetInt32() is >=1 and <=3?g.GetInt32():1;
+        Button Cell(JsonElement? booked,string roomName,string what,Func<Task> open)
+        {
+            var mine=booked is{} own&&(own.GetProperty("ownerId").GetString()==me||manage);
+            var content=new StackPanel{HorizontalAlignment=HorizontalAlignment.Stretch};
+            if(booked is{} b){var who=AdminUi.Label(b.GetProperty("ownerName").GetString()??"","Blue",11,true);who.TextTrimming=TextTrimming.CharacterEllipsis;who.HorizontalAlignment=HorizontalAlignment.Center;content.Children.Add(who);
+                var about=AdminUi.Label(SchoolDay.IsNight(b.GetProperty("start").GetInt64())?KoreaTime(b,"start").ToString("HH:mm")+"–"+KoreaTime(b,"end").ToString("HH:mm"):b.GetProperty("title").GetString()??"","Muted",10);about.TextTrimming=TextTrimming.CharacterEllipsis;about.HorizontalAlignment=HorizontalAlignment.Center;content.Children.Add(about);}
+            else{var plus=AdminUi.Label("+","Faint",14);plus.HorizontalAlignment=HorizontalAlignment.Center;content.Children.Add(plus);}
+            var cell=new Button{Content=content,Margin=new Thickness(3),Padding=new Thickness(4,8,4,8),BorderThickness=new Thickness(0),HorizontalContentAlignment=HorizontalAlignment.Stretch,IsEnabled=booked is null||mine,
+                ToolTip=booked is{} b3?b3.GetProperty("title").GetString()+" · "+b3.GetProperty("ownerName").GetString()+" · "+KoreaTime(b3,"start").ToString("HH:mm")+"–"+KoreaTime(b3,"end").ToString("HH:mm"):"이 시간으로 예약"};
+            if(booked is not null)cell.SetResourceReference(Control.BackgroundProperty,"Pale");else cell.Background=Brushes.Transparent;
+            System.Windows.Automation.AutomationProperties.SetName(cell,roomName+" "+what+" "+(booked is null?"비어 있음":"예약됨"));
+            cell.Click+=async(_,_)=>await Run(open);return cell;
+        }
         for(var r=0;r<rooms.Length;r++)
         {
-            var id=rooms[r].GetProperty("id").GetString()!;var name=AdminUi.Label(rooms[r].GetProperty("name").GetString()!,"Ink",13,true);var nameCell=new Border{Child=name,Padding=new Thickness(12,16,12,16),BorderThickness=new Thickness(0,1,0,0)};nameCell.SetResourceReference(Border.BorderBrushProperty,"Line");Grid.SetRow(nameCell,r+1);grid.Children.Add(nameCell);
+            var id=rooms[r].GetProperty("id").GetString()!;var roomName=rooms[r].GetProperty("name").GetString()!;
+            var name=AdminUi.Label(roomName,"Ink",13,true);var nameCell=new Border{Child=name,Padding=new Thickness(12,14,12,14),BorderThickness=new Thickness(0,1,0,0)};nameCell.SetResourceReference(Border.BorderBrushProperty,"Line");Grid.SetRow(nameCell,r+1);grid.Children.Add(nameCell);
+            var mineRoom=rows.Where(b=>b.GetProperty("roomId").GetString()==id).ToArray();
             for(var p=1;p<=7;p++)
             {
-                var period=p;var booked=rows.Where(b=>b.GetProperty("roomId").GetString()==id).Where(b=>{var lessons=SchoolDay.Lessons(b.TryGetProperty("grade",out var g)&&g.ValueKind==JsonValueKind.Number&&g.GetInt32() is >=1 and <=3?g.GetInt32():1,7);var lesson=lessons.FirstOrDefault(l=>l.Number==period);if(lesson is null)return false;var from=KoreaTime(b,"start").ToString("HH:mm");var to=KoreaTime(b,"end").ToString("HH:mm");return string.CompareOrdinal(from,lesson.End)<0&&string.CompareOrdinal(to,lesson.Start)>0;}).Cast<JsonElement?>().FirstOrDefault();
-                var mine=booked is{} own&&(own.GetProperty("ownerId").GetString()==me||manage);
-                var cell=new Button{Content=booked is{} b2?b2.GetProperty("ownerName").GetString():"비어 있음",FontSize=11,FontWeight=FontWeights.Normal,Margin=new Thickness(4),Padding=new Thickness(2,10,2,10),BorderThickness=new Thickness(0),HorizontalContentAlignment=HorizontalAlignment.Center,IsEnabled=booked is null||mine,ToolTip=booked is{} b3?b3.GetProperty("title").GetString()+" · "+b3.GetProperty("ownerName").GetString():"이 시간으로 예약"};
-                if(booked is not null){cell.SetResourceReference(Control.BackgroundProperty,"Pale");cell.SetResourceReference(Control.ForegroundProperty,"Blue");}else{cell.Background=Brushes.Transparent;cell.SetResourceReference(Control.ForegroundProperty,"Faint");}
-                System.Windows.Automation.AutomationProperties.SetName(cell,rooms[r].GetProperty("name").GetString()+" "+p+"교시 "+(booked is null?"비어 있음":"예약됨"));
-                var found=booked;cell.Click+=async(_,_)=>await Run(()=>found is{} existing?BookingEditor(existing):BookingEditor(null,id,period,officeDate));
-                var host=new Border{Child=cell,BorderThickness=new Thickness(0,1,0,0)};host.SetResourceReference(Border.BorderBrushProperty,"Line");Grid.SetRow(host,r+1);Grid.SetColumn(host,p);grid.Children.Add(host);
+                var period=p;
+                var booked=mineRoom.Where(b=>!SchoolDay.IsNight(b.GetProperty("start").GetInt64())).Where(b=>{var lesson=SchoolDay.Lessons(Grade(b),7).FirstOrDefault(l=>l.Number==period);if(lesson is null)return false;var from=KoreaTime(b,"start").ToString("HH:mm");var to=KoreaTime(b,"end").ToString("HH:mm");return string.CompareOrdinal(from,lesson.End)<0&&string.CompareOrdinal(to,lesson.Start)>0;}).Cast<JsonElement?>().FirstOrDefault();
+                var found=booked;var host=new Border{Child=Cell(booked,roomName,p+"교시",()=>found is{} existing?BookingEditor(existing):BookingEditor(null,id,period,officeDate)),BorderThickness=new Thickness(0,1,0,0)};
+                host.SetResourceReference(Border.BorderBrushProperty,"Line");Grid.SetRow(host,r+1);Grid.SetColumn(host,p);grid.Children.Add(host);
             }
+            // Night: every booking of the evening listed, then a way to add another.
+            var night=new StackPanel();
+            foreach(var b in mineRoom.Where(b=>SchoolDay.IsNight(b.GetProperty("start").GetInt64())).OrderBy(b=>b.GetProperty("start").GetInt64())){var picked=b;night.Children.Add(Cell(picked,roomName,"야간",()=>BookingEditor(picked)));}
+            night.Children.Add(Cell(null,roomName,"야간",()=>BookingEditor(null,id,0,officeDate)));
+            var nightHost=new Border{Child=night,BorderThickness=new Thickness(1,1,0,0)};nightHost.SetResourceReference(Border.BorderBrushProperty,"Line");Grid.SetRow(nightHost,r+1);Grid.SetColumn(nightHost,8);grid.Children.Add(nightHost);
         }
-        var frame=new Border{Child=grid,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(10),ClipToBounds=true};frame.SetResourceReference(Border.BorderBrushProperty,"Line");frame.SetResourceReference(Border.BackgroundProperty,"Surface");body.Children.Add(frame);
-        var note=AdminUi.Label("빈 칸을 누르면 그 시간으로 예약 창이 열립니다. 본인 예약을 누르면 변경하거나 취소할 수 있습니다.","Faint",11);note.Margin=new Thickness(0,8,0,0);body.Children.Add(note);
+        var frame=new Border{Child=grid,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(12),ClipToBounds=true};frame.SetResourceReference(Border.BorderBrushProperty,"Line");frame.SetResourceReference(Border.BackgroundProperty,"Surface");body.Children.Add(frame);
+        var note=AdminUi.Label("+ 칸을 누르면 그 시간으로 예약합니다. 야간은 16:40부터 23:50까지 시각을 정해 예약하고, 본인 예약을 누르면 바꾸거나 취소할 수 있습니다.","Faint",11);note.Margin=new Thickness(0,8,0,0);body.Children.Add(note);
     }
     Task Editor(bool booking,JsonElement? existing)
     {
@@ -172,8 +248,8 @@ public sealed partial class OfficeWindow:Window
     }
     Task Rooms()
     {
-        Page(false);
-        Heading("특별실","교사가 예약하는 특별실을 추가하고, 이름·위치와 예약 허용 여부를 바꿉니다.",null,Embedded?null:("예약 목록",()=>Load(true)));
+        Page(false);Mark("rooms");
+        Heading("특별실","교사가 예약하는 특별실을 추가하고, 이름·위치와 예약 허용 여부를 바꿉니다.",null,Embedded||Tabbed?null:("예약 목록",()=>Load(true)));
         static TextBox Box(string label,string value,int max){var box=new TextBox{Text=value,MaxLength=max};System.Windows.Automation.AutomationProperties.SetName(box,label);return box;}
         // New room: name, location and the button on one line.
         var add=new Grid();foreach(var width in new[]{new GridLength(1,GridUnitType.Star),new GridLength(12),new GridLength(1,GridUnitType.Star),new GridLength(12),GridLength.Auto})add.ColumnDefinitions.Add(new ColumnDefinition{Width=width});

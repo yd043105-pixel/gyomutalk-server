@@ -62,7 +62,7 @@ public sealed partial class ServerManagementWindow:Window
             var text=new StackPanel();text.Children.Add(AdminUi.Label(title,"Ink",13,true));var note=AdminUi.Label(detail,"Muted",12);note.Margin=new Thickness(0,2,0,0);text.Children.Add(note);row.Children.Add(text);
             more.Children.Add(row);
         }
-        if(owner is MainWindow main)Row("교직원 계정 · 승인","교직원을 등록하고 계정 신청을 승인합니다.","열기",()=>{new OfficeWindow(main,true).Show();return Task.CompletedTask;});
+        if(owner is MainWindow main)Row("교직원 · 학교 운영","교직원·권한, 조직도, 등록·승인, 학사일정·특별실, 운영 기록을 위쪽 탭으로 엽니다.","열기",()=>{new OfficeWindow(main,main.Api!,true,"staff").Show();return Task.CompletedTask;});
         if(officeService)Row("교내 서버 자동검색","교사 PC가 주소를 몰라도 이 서버를 찾게 합니다.","설정",OpenDiscovery);
         Row("서버 PC 자동 구동","Windows가 재시작되면 로그인 전에도 서버를 시작합니다.","설정",()=>{OpenServerStartup();return Task.CompletedTask;});
         Row("보안 도입 검토 기록","학교가 등록한 보안성 검토 기록을 확인합니다.","확인",OpenDeploymentReview);

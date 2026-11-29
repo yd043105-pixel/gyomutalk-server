@@ -274,6 +274,15 @@ try{
  assert.deepEqual((await teacher.request('timetable/swap-plan','POST',{dates:[wednesday],dependencies:[],exchanges:both})).overlaps,[]);
  const chain=await sendSwap(both);assert.equal(chain.changes.length,4);
  await teacher.request('timetable/swaps/'+chain.id+'/decision','POST',{status:'cancelled'});
+ // 자동으로 정리해 보기: the server finds the trades that untangle it, and the request they make may be sent.
+ const auto=await teacher.request('timetable/swap-untangle','POST',{dates:[wednesday],dependencies:[],exchanges:step});
+ assert.ok(auto.length>=1,JSON.stringify(auto));
+ const autoAll=[...step,...auto.flatMap(s=>s.exchanges)];
+ assert.deepEqual((await teacher.request('timetable/swap-plan','POST',{dates:[wednesday],dependencies:[],exchanges:autoAll})).overlaps,[]);
+ const autoChain=await sendSwap(autoAll);await teacher.request('timetable/swaps/'+autoChain.id+'/decision','POST',{status:'cancelled'});
+ // 바꿀 시간 고르기 asks for one class only.
+ const onlyFirst=await teacher.request('timetable/swap-plan','POST',{dates:[wednesday],dependencies:[],classes:[firstClass]});
+ assert.ok(onlyFirst.slots.length>0&&onlyFirst.slots.every(s=>s.position.classId===firstClass));
  check('a trade may leave a teacher doubled while the board offers the trade that untangles it, and only an untangled request is sent');
 
  // A period a teacher marks as impossible is never offered or accepted for their lessons, whoever asks.
@@ -296,14 +305,15 @@ try{
  await homeroom.request('timetable/unavailable','PUT',{dates:[tuesday],times:[{date:dayText(date(-7)),period:1}]},400);
  check('a period a teacher marks as impossible is shown on the board and no request may move their lesson into it');
 
- // A lesson may trade with one in another week, as far apart as the school allows: next week unless the manager says otherwise.
+ // A lesson may trade with one in another week, as far apart as the school allows: up to the week after next unless the manager says otherwise.
  const nextTue=dayText(date(8)),farTue=dayText(date(15));
  const acrossOptions=dates=>homeroom.request('timetable/swap-options','POST',{dates,dependencies:[],exchanges:[],pick:tue(firstClass,1)});
  const across=await acrossOptions([nextTue]);
  assert.ok(across.length>0&&across.every(o=>o.target.date===nextTue),JSON.stringify(across));
+ assert.equal((await homeroom.request('timetable/swap-plan','POST',{dates:[nextTue],dependencies:[]})).swapWeeks,2);
+ assert.equal((await homeroom.request('timetable/setup')).swapWeeks,2);
+ await duty.request('timetable/swap-range','PUT',{weeks:1});
  assert.deepEqual(await acrossOptions([farTue]),[]);
- assert.equal((await homeroom.request('timetable/swap-plan','POST',{dates:[nextTue],dependencies:[]})).swapWeeks,1);
- assert.equal((await homeroom.request('timetable/setup')).swapWeeks,1);
  await teacher.request('timetable/swap-range','PUT',{weeks:0},403);await duty.request('timetable/swap-range','PUT',{weeks:9},400);
  assert.equal((await duty.request('timetable/swap-range','PUT',{weeks:0})).weeks,0);
  assert.deepEqual(await acrossOptions([nextTue]),[]);
@@ -334,6 +344,21 @@ try{
  assert.ok((await acrossOptions([nextTue])).every(o=>o.target.period!==2));
  assert.deepEqual(await fixTimes([]),[]);
  check('the timetable manager keeps weekly times out of trades, and only they trade lessons in them');
+ // The rules change after a request is sent: it waits for review with the reason shown, and approving it is refused until they allow it again.
+ const waiting=await sendAcross(),heldNow=async()=>(await duty.request('timetable/swaps')).find(s=>s.id===waiting.id);
+ assert.equal((await heldNow()).status,'pending');assert.equal((await heldNow()).hold??null,null);
+ await fixTimes([{weekday:2,period:1,grade:0}]);
+ assert.equal((await heldNow()).status,'review');assert.ok((await heldNow()).hold.includes('교체하지 않는 시간'));
+ assert.ok((await approve([waiting.id],uid(),409)).error.includes('교체하지 않는 시간'));
+ await fixTimes([]);
+ const landing=waiting.changes.find(c=>c.after.teacherName==='가상담임'&&c.before.teacherName!=='가상담임').position;
+ await homeroom.request('timetable/unavailable','PUT',{dates:[landing.date],times:[{date:landing.date,period:landing.period}]});
+ assert.equal((await heldNow()).status,'review');assert.ok((await heldNow()).hold.includes('수업할 수 없다고'));
+ assert.ok((await approve([waiting.id],uid(),409)).error.includes('수업할 수 없다고'));
+ await homeroom.request('timetable/unavailable','PUT',{dates:[landing.date],times:[]});
+ assert.equal((await heldNow()).status,'pending');assert.equal((await heldNow()).hold??null,null);
+ await homeroom.request('timetable/swaps/'+waiting.id+'/decision','POST',{status:'cancelled'});
+ check('a request whose period is later kept out of trades or marked impossible shows why and cannot be approved');
 
  // Asked to empty a period, the server answers with whole requests that do it, same-day trades first.
  const week5=[0,1,2,3,4].map(n=>dayText(date(n)));

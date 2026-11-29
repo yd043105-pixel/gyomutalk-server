@@ -90,7 +90,8 @@ internal sealed class RosterFolderStore
                 string.IsNullOrWhiteSpace(folder.Name) || folder.Name.Length > 40 || folder.Name.Any(char.IsControl) ||
                 folder.MemberIds is null || folder.MemberIds.Length > 20000 || folder.MemberIds.Any(string.IsNullOrWhiteSpace))
                 return Error("폴더 이름은 1~40자로 입력하고 구성원을 확인하세요.");
-            if (!folders.TryAdd(folder.Id, folder with { Name = folder.Name.Trim(), MemberIds = folder.MemberIds.Distinct().ToArray() }))
+            // The server account is no person of the school; a folder saved by an older program may still name it.
+            if (!folders.TryAdd(folder.Id, folder with { Name = folder.Name.Trim(), MemberIds = folder.MemberIds.Distinct().Where(id => !store.IsServerAccount(id)).ToArray() }))
                 return Error("중복된 폴더가 있습니다.");
         }
         foreach (var folder in folders.Values)
