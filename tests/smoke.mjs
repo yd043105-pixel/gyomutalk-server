@@ -196,7 +196,11 @@ try {
     const resubmitted = (await admin.request('/api/admin/registrations')).find(r => r.username === 'rejected.teacher');
     assert.notEqual(resubmitted.id, firstRequest.id); assert.equal(resubmitted.name, '수정신청교사');
     check('rejected registration cannot log in and can be corrected and resubmitted');
-    await featureChecks({ Client, admin, bob, carol: alice, password, check, stop, start, ready });
+    // The server account is not one of the school's people, so chats, surveys and remote support run as a teacher administrator.
+    const head = new Client();
+    await admin.request('/api/admin/users', 'POST', { username: 'head', name: '가상부장', department: '교무부', password, isAdmin: true, canBroadcast: true });
+    await head.login('head');
+    await featureChecks({ Client, admin: head, bob, carol: alice, password, check, stop, start, ready });
     if (process.argv.includes('--ui')) {
     const sampleDeadline=Date.now()+7*86400000;
     const sample=await admin.request('/api/messages','POST',{clientId:randomUUID(),title:'부서별 운영 계획 자료 제출',body:'부서별 운영 계획 자료를 제출해 주세요.',recipientIds:[alice.user.id,bob.user.id],attachmentIds:[],all:false,submissionDeadline:sampleDeadline});
