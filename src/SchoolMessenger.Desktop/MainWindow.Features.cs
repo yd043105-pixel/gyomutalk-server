@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Threading;
+using Microsoft.AspNetCore.SignalR.Client;
 
 namespace SchoolMessenger.Desktop;
 
@@ -10,6 +12,8 @@ public partial class MainWindow
     RemoteClient? remote;
     Toast? toast;
     public readonly HashSet<string> MutedRooms = [];
+    // Chat rooms pinned to the top of the chat list on this PC, the last pinned first.
+    public readonly List<string> PinnedRooms = [];
     readonly Dictionary<string, long> chatSeen = [];
     readonly HashSet<string> knownSurveys = [];
     public event Action<string>? ChatChanged;
@@ -27,8 +31,7 @@ public partial class MainWindow
         if (Api is null) return;
         if (target == "chat" && Feature("chat"))
         {
-            if (SessionWindows.OfType<ChatWindow>().FirstOrDefault() is not { } open) { new ChatWindow(this, people, null, room).Show(); return; }
-            open.Activate(); if (room is not null) _ = Run(() => open.ShowRoom(room));
+            if (room is not null) OpenChatRoom(room); else OpenChatList();
         }
         else if (target == "survey" && Feature("survey")) OpenSurvey();
         else if (target == "timetable") { if (TimetableButton.IsVisible) new TimetableWindow(this, room).Show(); }
@@ -47,7 +50,48 @@ public partial class MainWindow
         var goal = target == "message" && unreadCount > 0 || chats == 0 ? "message" : "chat";
         ShowToast($"안 읽은 메시지 {unreadCount + chats}{(unreadCount == 100 ? "+" : "")}개", $"업무 메시지 {unreadCount}{(unreadCount == 100 ? "+" : "")} · 채팅 {chats}", goal, goal == "chat" ? room ?? rooms.FirstOrDefault(r => r.Unread > 0 && !MutedRooms.Contains(r.Id))?.Id : null);
     }
-    bool Reading(string room) => SessionWindows.OfType<ChatWindow>().Any(w => w.IsActive && w.RoomId == room);
+    internal bool Reading(string room) => SessionWindows.OfType<ChatWindow>().Any(w => w.IsActive && w.RoomId == room);
+    public bool Live => hub?.State == HubConnectionState.Connected;
+    // Chat lines pushed by the server: gathered for a moment so a burst draws once, then added to the open windows.
+    readonly Dictionary<string, DateTime> chatPushedAt = [];
+    readonly List<(string Room, ChatEntry Entry)> arriving = [];
+    readonly Dictionary<string, DispatcherTimer> keepTimers = [];
+    DispatcherTimer? arrivalTimer;
+    void ChatArriving(string room, JsonElement raw)
+    {
+        if (Api is null || raw.Deserialize<ChatEntry>(Api.JsonOptions) is not { } entry) return;
+        chatPushedAt[room] = DateTime.UtcNow; arriving.Add((room, entry));
+        arrivalTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(120), DispatcherPriority.Normal, (_, _) => { arrivalTimer!.Stop(); FlushArrivals(); }, Dispatcher);
+        if (!arrivalTimer.IsEnabled) arrivalTimer.Start();
+    }
+    void FlushArrivals()
+    {
+        if (Api is null) { arriving.Clear(); return; }
+        var me = Api.Session?.User?.Id;
+        foreach (var group in arriving.GroupBy(a => a.Room).ToArray())
+        {
+            var added = Archive.Append(group.Key, group.Select(a => a.Entry));
+            if (added.Length == 0) continue;
+            ChatArrived(group.Key, added);
+            if (added.Any(e => e.SenderId != me) && Feature("chat") && !MutedRooms.Contains(group.Key) && !Reading(group.Key)) _ = Run(() => NotifyChat(group.Key));
+            KeepChatSoon(group.Key);
+        }
+        arriving.Clear();
+    }
+    void ChatArrived(string room, ChatEntry[] entries) { foreach (var window in SessionWindows.OfType<ChatWindow>().ToArray()) window.Arrived(room, entries); }
+    internal void ChatRead(string room) { foreach (var window in SessionWindows.OfType<ChatWindow>().ToArray()) window.ReadElsewhere(room); }
+    // The room is saved on this PC and the server told so at most once every two seconds while people keep talking;
+    // anything a push missed turns up here and is shown too.
+    void KeepChatSoon(string room)
+    {
+        if (!keepTimers.TryGetValue(room, out var timer))
+            keepTimers[room] = timer = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, async (_, _) =>
+            {
+                keepTimers[room].Stop(); if (Api is null) return;
+                try { var missed = await Archive.KeepRoom(room); if (missed.Length > 0) ChatArrived(room, missed); } catch (Exception error) when (error is ApiRequestException or HttpRequestException or IOException) { }
+            }, Dispatcher);
+        if (!timer.IsEnabled) timer.Start();
+    }
     async Task NotifyChat(string id)
     {
         if (Api is null) return;
@@ -134,8 +178,27 @@ public partial class MainWindow
         var selected = ids ?? [];
         var valid = selected.Where(id => id != Api.Session!.User!.Id).ToArray();
         if (ids is not null && valid.Length == 0) { StatusLabel.Text = "다른 교직원을 선택하세요."; return; }
-        new ChatWindow(this, people, valid.Length > 0 ? valid : null).Show();
+        if (valid.Length == 0) { OpenChatList(); return; }
+        // Chatting with someone from the roster opens that conversation straight away (the existing one with the same person).
+        _ = Run(async () => OpenChatRoom((await Api.Send<JsonElement>(HttpMethod.Post, "api/chats", new { memberIds = valid, name = "" })).GetProperty("id").GetString()!));
     }
+    // The chat list is one window: opening it again brings it forward.
+    void OpenChatList()
+    {
+        if (SessionWindows.OfType<ChatWindow>().FirstOrDefault(w => !w.Single) is { } open) { Bring(open); return; }
+        new ChatWindow(this, people).Show();
+    }
+    // Each room has one window; opening a room that is open brings its window forward.
+    public void OpenChatRoom(string room)
+    {
+        if (Api is null || !Feature("chat")) return;
+        if (SessionWindows.OfType<ChatWindow>().FirstOrDefault(w => w.Single && w.RoomId == room) is { } open) { Bring(open); return; }
+        new ChatWindow(this, people, null, room).Show();
+    }
+    static void Bring(Window window) { if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal; window.Activate(); }
+    // A room read, left or pinned elsewhere shows at once in the other chat windows (lists only, when a room window read it).
+    public void RefreshChatWindows(bool lists = false)
+    { foreach (var window in SessionWindows.OfType<ChatWindow>().Where(w => !lists || !w.Single).ToArray()) _ = window.Refresh(); }
     void OpenSurvey(string[]? ids = null) { if (Api is not null && Feature("survey")) new SurveyWindow(this, people, ids).Show(); }
     Task RequestRemote(string person, bool shareMine)
     { remote ??= new RemoteClient(this); return remote.Request(person, shareMine); }
@@ -150,9 +213,18 @@ public partial class MainWindow
         var collectionId = collectionRequests.FirstOrDefault(r => r.GetProperty("title").GetString() == "학급별 체험학습 인솔 명단 제출");
         if (collectionId.ValueKind == JsonValueKind.Undefined) throw new InvalidOperationException("Windows 쪽지 제출 요청 생성 실패");
         await work.Submission(Environment.GetEnvironmentVariable("YY_SUBMISSION_PREVIEW_ID")??collectionId.GetProperty("id").GetString()!); SavePreview(work, Path.Combine(directory, "submissions-preview.png")); work.Close();
-        var chat = new ChatWindow(this, people); chat.Show();
-        await chat.CreateRoom([other.Id], "1학년 담임 협의");
-        for (var i = 0; i < 30 && chat.RoomId is null; i++) await Task.Delay(50);
+        // The list opens the new room in its own window; the conversation is checked there.
+        var chatList = new ChatWindow(this, people); chatList.Show();
+        var createdRoom = await chatList.CreateRoom([other.Id], "1학년 담임 협의");
+        var chat = SessionWindows.OfType<ChatWindow>().FirstOrDefault(w => w.Single && w.RoomId == createdRoom) ?? throw new InvalidOperationException("채팅 목록에서 만든 대화방이 따로 열리지 않음");
+        for (var i = 0; i < 30 && chat.RoomTitle.Text == "대화방을 선택하세요"; i++) await Task.Delay(50);
+        await chatList.ShowRoom(createdRoom);
+        if (SessionWindows.OfType<ChatWindow>().Count(w => w.Single && w.RoomId == createdRoom) != 1) throw new InvalidOperationException("같은 대화방이 창 두 개로 열림");
+        await chatList.SetPinned(createdRoom, true);
+        if ((chatList.Rooms.Items[0] as ChatRoom)?.Id != createdRoom || !((ChatRoom)chatList.Rooms.Items[0]).Pinned) throw new InvalidOperationException("고정한 대화방이 목록 맨 위에 오지 않음");
+        if (JsonSerializer.Deserialize<Preferences>(File.ReadAllText(Path.Combine(LocalDirectory, "preferences.json")))!.PinnedRooms?.Contains(createdRoom) != true) throw new InvalidOperationException("대화방 고정 저장 실패");
+        SavePreview(chatList, Path.Combine(directory, "chat-list-preview.png"));
+        await chatList.SetPinned(createdRoom, false);
         // The box stays usable while a line goes out, so the next one can be typed right after Enter.
         var boxDisabled = false; chat.BodyBox.IsEnabledChanged += (_, _) => { if (!chat.BodyBox.IsEnabled) boxDisabled = true; };
         chat.BodyBox.Text = "내일 조회 때 체험학습 안내문을 같이 나눠 주세요."; await chat.SendMessage();
@@ -160,8 +232,13 @@ public partial class MainWindow
         var capture = new System.Windows.Media.Imaging.WriteableBitmap(40, 30, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null);
         var pasted = new DataObject(); pasted.SetImage(capture);
         if (!await chat.VerifyPaste(pasted)) throw new InvalidOperationException("붙여넣은 사진이 채팅 첨부로 들어가지 않음");
+        // The sent line comes back over the realtime connection (ChatEntry) and is added without the room being fetched again.
+        for (var i = 0; i < 50 && !Archive.ChatEntries(chat.RoomId!).Any(m => m.Body.Contains("체험학습 안내문")); i++) await Task.Delay(100);
         if (!Archive.ChatEntries(chat.RoomId!).Any(m => m.Body.Contains("체험학습 안내문"))) throw new InvalidOperationException("채팅 UI 전송 실패");
-        if ((await Api!.Get<ChatEntry[]>($"api/chats/{chat.RoomId}/messages")).Length != 0) throw new InvalidOperationException("이 PC가 저장한 채팅을 서버가 다시 내줌");
+        if (!chat.Shows("체험학습 안내문")) throw new InvalidOperationException("보낸 채팅이 대화 창에 덧붙지 않음");
+        // Saved here and confirmed to the server within a few seconds of arriving, a burst at once.
+        var unsaved = -1; for (var i = 0; i < 60 && unsaved != 0; i++) { unsaved = (await Api!.Get<ChatEntry[]>($"api/chats/{chat.RoomId}/messages")).Length; if (unsaved != 0) await Task.Delay(100); }
+        if (unsaved != 0) throw new InvalidOperationException("이 PC가 저장한 채팅을 서버가 다시 내줌");
         SavePreview(chat, Path.Combine(directory, "chat-preview.png"));
         if (Archive.Search("이 문구는 어디에도 없습니다").Any()) throw new InvalidOperationException("메시지 검색 결과 오류");
         var askingFor = (await Api.Send<JsonElement>(HttpMethod.Post, "api/messages", new { clientId = Guid.NewGuid().ToString(), title = "검증", body = "다음 주 수요일까지 명단을 제출해 주세요.", recipientIds = new[] { Api.Session!.User!.Id }, attachmentIds = Array.Empty<string>(), all = false })).GetProperty("id").GetString()!;
@@ -185,7 +262,7 @@ public partial class MainWindow
         MutedRooms.Add(verifiedRoom); SavePreferences();
         if (JsonSerializer.Deserialize<Preferences>(File.ReadAllText(Path.Combine(LocalDirectory, "preferences.json")))!.MutedRooms?.Contains(verifiedRoom) != true) throw new InvalidOperationException("방 알림 끄기 저장 실패");
         MutedRooms.Remove(verifiedRoom); SavePreferences();
-        chat.Close();
+        chat.Close(); chatList.Close();
         var survey = new SurveyWindow(this, people, [Api.Session!.User!.Id]); survey.Show();
         survey.TitleBox.Text = "교무회의 시간 조사"; survey.DescriptionBox.Text = "회의 시간을 선택해 주세요.";
         survey.QuestionsPanel.Children.Clear(); survey.ResetQuestionsForVerification();

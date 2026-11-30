@@ -47,17 +47,31 @@ public static class MessageStorage
         using var connection=store.Open();using var tx=connection.BeginTransaction();
         Confirm(connection,tx,room,user,long.MaxValue);tx.Commit();
     }
+    static bool Stored(SqliteConnection connection,SqliteTransaction tx,string id,string user)
+    {
+        using var sender=Store.Command(connection,"UPDATE Messages SET SenderStoredAt=COALESCE(SenderStoredAt,$now) WHERE Id=$id AND SenderId=$user",tx,("$id",id),("$user",user),("$now",Maintenance.Now));
+        using var recipient=Store.Command(connection,"UPDATE Recipients SET StoredAt=COALESCE(StoredAt,$now) WHERE MessageId=$id AND UserId=$user",tx,("$id",id),("$user",user),("$now",Maintenance.Now));
+        if(sender.ExecuteNonQuery()+recipient.ExecuteNonQuery()==0)return false;
+        Release(connection,tx,"Id=$id AND SenderStoredAt IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Recipients r WHERE r.MessageId=$id AND r.StoredAt IS NULL)",("$id",id));
+        return true;
+    }
     public static void Map(RouteGroupBuilder api,Store store)
     {
         api.MapPost("/messages/{id}/stored",IResult(string id,HttpContext context)=>
         {
             var user=context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value;
             using var connection=store.Open();using var tx=connection.BeginTransaction();
-            using var sender=Store.Command(connection,"UPDATE Messages SET SenderStoredAt=COALESCE(SenderStoredAt,$now) WHERE Id=$id AND SenderId=$user",tx,("$id",id),("$user",user),("$now",Maintenance.Now));
-            using var recipient=Store.Command(connection,"UPDATE Recipients SET StoredAt=COALESCE(StoredAt,$now) WHERE MessageId=$id AND UserId=$user",tx,("$id",id),("$user",user),("$now",Maintenance.Now));
-            if(sender.ExecuteNonQuery()+recipient.ExecuteNonQuery()==0)return Results.NotFound();
-            Release(connection,tx,"Id=$id AND SenderStoredAt IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Recipients r WHERE r.MessageId=$id AND r.StoredAt IS NULL)",("$id",id));
+            if(!Stored(connection,tx,id,user))return Results.NotFound();
             tx.Commit();return Results.Ok();
+        });
+        // Many copies saved at once (a PC catching up after a night off) are confirmed in one request, not one each.
+        api.MapPost("/messages/stored",IResult(StoredMessages request,HttpContext context)=>
+        {
+            if(request.Ids is not{Length:>0 and <=500}ids||ids.Any(id=>!Guid.TryParseExact(id,"N",out _)))return Results.BadRequest();
+            var user=context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value;
+            using var connection=store.Open();using var tx=connection.BeginTransaction();
+            var done=ids.Distinct().Count(id=>Stored(connection,tx,id,user));
+            tx.Commit();return Results.Ok(new{stored=done});
         });
         api.MapPost("/chats/{id}/stored",IResult(string id,ChatRead request,HttpContext context)=>
         {
@@ -68,3 +82,4 @@ public static class MessageStorage
         });
     }
 }
+public sealed record StoredMessages(string[]? Ids);

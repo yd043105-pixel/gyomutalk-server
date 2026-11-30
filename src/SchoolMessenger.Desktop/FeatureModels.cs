@@ -4,6 +4,8 @@ public record ChatRoom(string Id, string Name, bool Direct, int Unread, Person[]
 {
     public string SelfId { get; init; } = "";
     public bool Muted { get; init; }
+    // Pinned to the top of the chat list on this PC.
+    public bool Pinned { get; init; }
     public string Display => Alias.Length > 0 ? Alias : Direct ? string.Join(", ", Members.Where(p => p.Id != SelfId).Select(p => p.Name)) : Name;
     public string Badge => Unread > 99 ? "99+" : Unread.ToString();
     public string When

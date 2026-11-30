@@ -110,7 +110,7 @@ public sealed class PeerLink : IDisposable
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(TimeSpan.FromSeconds(8));
             await stream!.ReadExactlyAsync(header, timeout.Token);
             var length = BinaryPrimitives.ReadInt32BigEndian(header);
-            if (length < 1 || length > (host ? 4097 : 262145)) throw new InvalidOperationException("원격 데이터 크기가 잘못되었습니다.");
+            if (length < 1 || length > (host ? 4097 : RemoteDesktop.MaxFrameBytes + 1)) throw new InvalidOperationException("원격 데이터 크기가 잘못되었습니다.");
             var packet = new byte[length]; await stream.ReadExactlyAsync(packet, timeout.Token);
             var kind = packet[0];
             if (kind == 3 && length == 1) continue;

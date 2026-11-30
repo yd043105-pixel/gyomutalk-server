@@ -25,6 +25,14 @@ public static class SchoolDay
         for(var i=0;i<sorted.Length;){var j=i;while(j+1<sorted.Length&&sorted[j+1]==sorted[j]+1)j++;parts.Add(j-i>=2?sorted[i]+"~"+sorted[j]:string.Join("·",sorted[i..(j+1)]));i=j+1;}
         return string.Join("·",parts)+"교시";
     }
+    // How a room booking reads: the lessons it covers ("2~4교시"), or the clock for the evening.
+    public static string BookingText(int grade,long start,long end)
+    {
+        var a=DateTimeOffset.FromUnixTimeMilliseconds(start).ToOffset(KoreaOffset).ToString("HH:mm");var b=DateTimeOffset.FromUnixTimeMilliseconds(end).ToOffset(KoreaOffset).ToString("HH:mm");
+        if(IsNight(start)||grade is <1 or >3)return a+"–"+b;
+        var lessons=Lessons(grade,7).Where(p=>string.CompareOrdinal(a,p.End)<0&&string.CompareOrdinal(b,p.Start)>0).Select(p=>p.Number).ToArray();
+        return lessons.Length>0?PeriodText(lessons):a+"–"+b;
+    }
     public static string Label(int grade,int period)=>grade is >=1 and <=3?Lessons(grade).FirstOrDefault(p=>p.Number==period)?.Label??$"{period}교시 · 시각 미등록":$"{period}교시 · 학년 확인 필요";
     public static string Timestamp(DateTime date,string time)=>new DateTimeOffset(DateTime.SpecifyKind(date.Date,DateTimeKind.Unspecified).Add(TimeSpan.ParseExact(time,@"hh\:mm",CultureInfo.InvariantCulture)),KoreaOffset).ToString("yyyy-MM-dd'T'HH:mm:sszzz");
     public static bool RoomRange(int grade,long start,long end)

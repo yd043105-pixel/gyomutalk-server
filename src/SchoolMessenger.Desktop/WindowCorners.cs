@@ -7,7 +7,7 @@ namespace SchoolMessenger.Desktop;
 // Windows 11 rounds the real window, so nothing is left unpainted outside a drawn corner. Windows 10 ignores this and stays square.
 static class WindowCorners
 {
-    const int CornerPreference=33,Round=2,GetMinMaxInfo=0x24,NearestMonitor=2;
+    const int CornerPreference=33,DoNotRound=1,Round=2,GetMinMaxInfo=0x24,NearestMonitor=2;
     [StructLayout(LayoutKind.Sequential)]struct Spot{public int X,Y;}
     [StructLayout(LayoutKind.Sequential)]struct Area{public int Left,Top,Right,Bottom;}
     [StructLayout(LayoutKind.Sequential)]struct Limits{public Spot Reserved,MaxSize,MaxPosition,MinTrack,MaxTrack;}
@@ -17,7 +17,7 @@ static class WindowCorners
     [DllImport("user32.dll")]static extern bool GetMonitorInfo(IntPtr monitor,ref Monitor info);
     internal static void Register()=>EventManager.RegisterClassHandler(typeof(Window),FrameworkElement.LoadedEvent,new RoutedEventHandler((sender,_)=>
     {
-        var handle=new WindowInteropHelper((Window)sender).Handle;var round=Round;
+        var handle=new WindowInteropHelper((Window)sender).Handle;var round=((Window)sender).AllowsTransparency?DoNotRound:Round;
         if(handle==IntPtr.Zero)return;
         DwmSetWindowAttribute(handle,CornerPreference,ref round,sizeof(int));
         // Loaded fires again when a window is shown again; RemoveHook keeps it to one hook.

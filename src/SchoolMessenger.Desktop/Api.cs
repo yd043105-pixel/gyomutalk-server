@@ -27,6 +27,7 @@ public sealed class Api : IDisposable
     public Session? Session { get; private set; }
     public long AttachmentLimit { get; private set; }=AttachmentLimits.Message;
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    internal static JsonSerializerOptions JsonOptions => Json;
     public Api(string address)
     {
         if(!Uri.TryCreate(address.TrimEnd('/')+'/',UriKind.Absolute,out var uri)||uri.AbsolutePath!="/"||uri.UserInfo.Length>0||uri.Query.Length>0||uri.Fragment.Length>0)throw new InvalidOperationException("학교에서 안내한 서버 기본 주소를 입력하세요.");
@@ -64,7 +65,7 @@ public sealed class Api : IDisposable
     }
     // How many requests this program made, by route (the idle measurement reads it; nothing else does).
     public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> Requests = new();
-    static void Counted(string path) => Requests.AddOrUpdate(path.Split('?')[0], 1, (_, n) => n + 1);
+    static void Counted(string path) => Requests.AddOrUpdate(System.Text.RegularExpressions.Regex.Replace(path.Split('?')[0], "[0-9a-fA-F-]{32,36}", "{id}"), 1, (_, n) => n + 1);
     public async Task<T> Get<T>(string path, CancellationToken cancellationToken = default)
     {
         Counted(path);
@@ -130,12 +131,23 @@ public sealed class Api : IDisposable
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
-    static async Task Check(HttpResponseMessage response)
+    // Why the server stopped taking this sign-in, when it said (X-Session-Ended): see EndedText.
+    public string? Ended { get; private set; }
+    public static string EndedText(string? reason) => reason switch
     {
+        "elsewhere" => "다른 컴퓨터에서 같은 계정으로 로그인해 이 PC의 로그인이 끝났습니다. 이 PC에서 계속 쓰려면 다시 로그인하세요. 그러면 그 컴퓨터의 로그인이 끝납니다.",
+        "revoked" => "‘다른 PC 접속’ 목록에서 이 PC의 로그인을 끝냈습니다. 다시 로그인하세요.",
+        "changed" => "비밀번호나 계정 권한이 바뀌어 다시 로그인해야 합니다.",
+        "inactive" => "사용 중지된 계정입니다. 관리자에게 ‘다시 사용’을 요청하세요.",
+        _ => "로그인 기간이 끝났습니다. 다시 로그인하세요."
+    };
+    async Task Check(HttpResponseMessage response)
+    {
+        if (response.Headers.TryGetValues("X-Session-Ended", out var ended)) Ended = ended.FirstOrDefault();
         if (response.IsSuccessStatusCode) return;
         var message = response.StatusCode switch
         {
-            HttpStatusCode.Unauthorized => "로그인이 만료되었습니다. 다시 로그인하세요.",
+            HttpStatusCode.Unauthorized => EndedText(Ended),
             HttpStatusCode.Forbidden => "권한이 없습니다.",
             HttpStatusCode.TooManyRequests => "요청이 많습니다. 잠시 후 다시 시도하세요.",
             _ => "서버 요청 실패. 연결 상태를 확인하세요."
@@ -169,17 +181,25 @@ public record MessageItem(string Id, string Title, string Preview, long CreatedA
     public string Summary => $"{SenderName}   ·   {Date}";
     public bool IsSent { get; init; }
     public string ReadLabel => IsSent ? $"{ReadCount}/{RecipientCount}명 확인" : ReadAt is null ? "미확인" : "확인";
-    public string DisplayTitle => SchoolMessenger.Shared.MessageText.Excerpt(string.IsNullOrWhiteSpace(Title) ? Preview : Title, 200);
+    public string DisplayTitle => SchoolMessenger.Shared.MessageText.Excerpt(string.IsNullOrWhiteSpace(Title) ? Preview : SchoolMessenger.Shared.MessageText.Tidy(Title), 200);
+    // A reply and the messages it answers are one row in the list (the newest), opened to show the others.
+    [System.Text.Json.Serialization.JsonIgnore] public int ThreadCount { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool ThreadOpen { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool ThreadUnread { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool InThread { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public string ThreadLabel => ThreadCount > 1 ? $"대화 {ThreadCount}개 {(ThreadOpen ? "접기 ▴" : "펼치기 ▾")}" : "";
+    [System.Text.Json.Serialization.JsonIgnore] public System.Windows.Visibility ThreadVisibility => ThreadCount > 1 ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+    [System.Text.Json.Serialization.JsonIgnore] public System.Windows.Thickness Indent => InThread ? new(22, 0, 0, 0) : new(0);
     public string FilesLabel => AttachmentCount > 0 ? $"첨부 {AttachmentCount}" : "";
     [System.Text.Json.Serialization.JsonIgnore] public string Initial => Avatar.Initial(SenderName);
     [System.Text.Json.Serialization.JsonIgnore] public System.Windows.Media.Brush AvatarBack => Avatar.Back(SenderName);
     [System.Text.Json.Serialization.JsonIgnore] public System.Windows.Media.Brush AvatarInk => Avatar.Ink(SenderName);
-    [System.Text.Json.Serialization.JsonIgnore] public bool IsUnread => !IsSent && ReadAt is null;
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsUnread => !IsSent && ReadAt is null || ThreadUnread;
     [System.Text.Json.Serialization.JsonIgnore] public bool HasFiles => AttachmentCount > 0;
     [System.Text.Json.Serialization.JsonIgnore] public string PreviewLine => string.IsNullOrWhiteSpace(Title) ? "" : SchoolMessenger.Shared.MessageText.Excerpt(Preview, 120);
     [System.Text.Json.Serialization.JsonIgnore] public string SentLabel => IsSent ? ReadLabel : "";
     // Screen readers and UI Automation read list rows through ToString.
-    public override string ToString() => $"{SenderName}, {DisplayTitle}, {Date}{(IsUnread ? ", 안 읽음" : "")}";
+    public override string ToString() => $"{SenderName}, {DisplayTitle}, {Date}{(IsUnread ? ", 안 읽음" : "")}{(ThreadCount > 1 ? $", 대화 {ThreadCount}개" : "")}";
 }
 public record MessageContent(string Id, string SenderId, string SenderName, string Title, string Body, long CreatedAt, SchoolMessenger.Contracts.MessageFormat? Format = null, bool Purged = false);
 public record Attachment(string Id, string Name, long Size, long ExpiresAt = 0, bool Expired = false)

@@ -29,6 +29,7 @@ public static class RemoteDesktop
         }
         finally { CloseDesktop(desktop); }
     }
+    static readonly ImageCodecInfo codec = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
     public static byte[] Capture()
     {
         CheckDesktop();
@@ -36,10 +37,17 @@ public static class RemoteDesktop
         if (width <= 0 || height <= 0) throw new InvalidOperationException("화면을 공유할 수 없습니다.");
         using var full = new Bitmap(width, height, PixelFormat.Format24bppRgb);
         using (var graphics = Graphics.FromImage(full)) graphics.CopyFromScreen(0, 0, 0, 0, new Size(width, height));
+        // Frames stay within 1280 pixels and 256 KB so a helper on 0.1.14 still shows them. A smooth reduction keeps
+        // small text readable, and the quality steps down only when a busy screen would not fit.
         var scale = Math.Min(1d, 1280d / Math.Max(width, height));
-        using var image = new Bitmap(full, Math.Max(1, (int)(width * scale)), Math.Max(1, (int)(height * scale)));
-        var codec = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
-        foreach (var quality in new long[] { 45, 25, 10 })
+        using var image = new Bitmap(Math.Max(1, (int)(width * scale)), Math.Max(1, (int)(height * scale)), PixelFormat.Format24bppRgb);
+        using (var graphics = Graphics.FromImage(image))
+        {
+            graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            graphics.DrawImage(full, new Rectangle(0, 0, image.Width, image.Height));
+        }
+        foreach (var quality in new long[] { 75, 60, 45, 25, 10 })
         {
             using var stream = new MemoryStream(); using var parameters = new EncoderParameters(1); parameters.Param[0] = new EncoderParameter(Encoder.Quality, quality); image.Save(stream, codec, parameters);
             if (stream.Length <= 262144) return stream.ToArray();
@@ -79,9 +87,11 @@ public static class RemoteDesktop
         foreach (var key in keys.ToArray()) { try { Apply(new RemoteInput("key", Value: key, Down: false)); } catch { } } keys.Clear();
         foreach (var button in buttons.ToArray()) { try { Inject(new INPUT { Data = new InputUnion { Mouse = new MOUSEINPUT { Flags = button == "left" ? 4u : 16u } } }); } catch { } } buttons.Clear();
     }
+    // What a helper accepts: room for a full 1920-pixel screen, though this version still sends at most 1280 pixels and 256 KB.
+    public const int MaxFramePixels = 1920, MaxFrameBytes = 1048576;
     public static bool ValidFrame(byte[] jpeg)
     {
-        if (jpeg.Length is < 4 or > 262144 || jpeg[0] != 255 || jpeg[1] != 216) return false;
+        if (jpeg.Length is < 4 or > MaxFrameBytes || jpeg[0] != 255 || jpeg[1] != 216) return false;
         var offset = 2;
         while (offset + 4 <= jpeg.Length)
         {
@@ -95,7 +105,7 @@ public static class RemoteDesktop
             {
                 if (length < 8) return false;
                 var height = (jpeg[offset + 3] << 8) | jpeg[offset + 4]; var width = (jpeg[offset + 5] << 8) | jpeg[offset + 6];
-                return width is > 0 and <= 1280 && height is > 0 and <= 1280;
+                return width is > 0 and <= MaxFramePixels && height is > 0 and <= MaxFramePixels;
             }
             offset += length;
         }

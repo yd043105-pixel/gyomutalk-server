@@ -10,6 +10,9 @@ public partial class MailboxWindow : Window
     Api? Api => main.Api;
     readonly string? personId;
     readonly ObservableCollection<MessageItem> messages = new();
+    // Every fetched message, newest first; the list shows them with replies folded into one row per conversation.
+    readonly List<MessageItem> all = [];
+    readonly HashSet<string> openThreads = [];
     string box;
     Detail? detail;
     bool refreshing, rendering;
@@ -46,15 +49,13 @@ public partial class MailboxWindow : Window
             if (!more && SearchBox.Text.Trim() is { Length: > 0 } query) rows.AddRange(LocalMatches(query).Where(m => rows.All(r => r.Id != m.Id)));
             // A list refresh started earlier must not clear or replace a message the user just opened.
             if(detailsOpening>0||selectionVersion!=taskPromptVersion||detail?.Message.Id!=selected)return;
-            rendering = true;
-            if (!more) messages.Clear();
-            foreach (var row in rows) if (!messages.Any(m => m.Id == row.Id)) messages.Add(row with { IsSent = row.SenderId == Api.Session!.User!.Id });
-            MessageList.SelectedItem = messages.FirstOrDefault(m => m.Id == selected);
-            rendering = false;
-            ListHint.Text = $"{messages.Count}개 표시 · 한 번에 100개 조회";
-            UpdateMailboxLayout(messages.Count == 0);
+            if (!more) all.Clear();
+            foreach (var row in rows) if (!all.Any(m => m.Id == row.Id)) all.Add(row with { IsSent = row.SenderId == Api.Session!.User!.Id });
+            Render(selected);
+            ListHint.Text = $"{all.Count}개 표시 · 한 번에 100개 조회";
+            UpdateMailboxLayout(all.Count == 0);
             MoreMessages.Visibility = answer.Length == 100 ? Visibility.Visible : Visibility.Collapsed;
-            if (selected is not null && messages.Any(m=>m.Id==selected)) await OpenDetail(selected, markRead: false);
+            if (selected is not null && all.Any(m=>m.Id==selected)) await OpenDetail(selected, markRead: false);
             else if(!more){detail=null;ResetTaskPrompt();DetailBody.Text="";DetailTitle.Text="";FileList.ItemsSource=null;ReceiptList.ItemsSource=null;DetailPanel.Visibility=Visibility.Collapsed;EmptyHint.Visibility=Visibility.Visible;}
             ConnectionLabel.Text = "이 PC에 저장된 메시지만 보입니다 · 첨부파일은 업로드 후 30일간 보관됩니다.";
             if (DateTime.UtcNow > noticeUntil) StatusLabel.Text = "";
@@ -63,6 +64,49 @@ public partial class MailboxWindow : Window
     }
     // Once this PC saved a message the server gives only its receipts, so title, preview and search come from the copy here.
     int fetched;
+    static string Topic(MessageItem m) => SchoolMessenger.Shared.MessageText.Topic(string.IsNullOrWhiteSpace(m.Title) ? m.Preview : m.Title);
+    // Messages that share a topic are one conversation when at least one of them is a reply. The newest is the row;
+    // opened, the older ones follow it, indented. A selected message inside a closed conversation opens it.
+    void Render(string? selected)
+    {
+        var threads = all.GroupBy(Topic).Where(g => g.Count() > 1 && g.Any(m => SchoolMessenger.Shared.MessageText.IsReply(m.Title))).ToDictionary(g => g.Key, g => g.ToList());
+        if (selected is not null && all.FirstOrDefault(m => m.Id == selected) is { } chosen && threads.TryGetValue(Topic(chosen), out var holding) && holding[0].Id != selected) openThreads.Add(Topic(chosen));
+        rendering = true;
+        messages.Clear();
+        var shown = new HashSet<string>();
+        foreach (var m in all)
+        {
+            var topic = Topic(m);
+            if (!threads.TryGetValue(topic, out var thread)) { messages.Add(m); continue; }
+            if (!shown.Add(topic)) continue;
+            var open = openThreads.Contains(topic);
+            messages.Add(thread[0] with { ThreadCount = thread.Count, ThreadOpen = open, ThreadUnread = thread.Any(t => t.IsUnread) });
+            if (open) foreach (var older in thread.Skip(1)) messages.Add(older with { InThread = true });
+        }
+        MessageList.SelectedItem = messages.FirstOrDefault(m => m.Id == selected);
+        rendering = false;
+    }
+    // The check: a message and its reply are one row titled once with "답장:", and opening it shows both.
+    internal (int Closed, int Open) VerifyThread(string topic)
+    {
+        int Rows() => messages.Count(m => Topic(m) == topic);
+        var row = messages.First(m => Topic(m) == topic);
+        if (row.ThreadCount != 2 || row.DisplayTitle != "답장: " + topic) throw new InvalidOperationException("답장 대화 묶기 표시 실패: " + row.DisplayTitle);
+        var closed = Rows(); ToggleThread(new Button { Tag = row }, new RoutedEventArgs(Button.ClickEvent));
+        return (closed, Rows());
+    }
+    async void ToggleThread(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (((FrameworkElement)sender).Tag is not MessageItem row) return;
+        var topic = Topic(row);
+        if (openThreads.Add(topic)) { Render(detail?.Message.Id); return; }
+        openThreads.Remove(topic);
+        // Closing the conversation while one of its older messages is open moves the reader to the newest one.
+        var inside = detail?.Message.Id is { } open && messages.FirstOrDefault(m => m.Id == open) is { InThread: true };
+        Render(inside ? row.Id : detail?.Message.Id);
+        if (inside) await Run(() => OpenDetail(row.Id, markRead: false));
+    }
     MessageItem Local(MessageItem row) => row.Title.Length == 0 && main.Archive.Load(row.Id) is { } copy ? row with { Title = copy.Message.Title, Preview = SchoolMessenger.Shared.MessageText.Excerpt(copy.Message.Body) } : row;
     IEnumerable<MessageItem> LocalMatches(string query)
     {
@@ -95,7 +139,7 @@ public partial class MailboxWindow : Window
         try { detail = main.Archive.Merge(opened); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException) { detail = opened; StatusLabel.Text = "이 PC에 메시지를 저장하지 못했습니다. 디스크 공간과 권한을 확인하세요."; }
         if (detail.Message.Purged) detail = detail with { Message = detail.Message with { Title = "이 PC에 없는 메시지", Body = "메시지는 받은 PC에만 저장됩니다. 이 PC에는 사본이 없어 내용을 볼 수 없습니다." } };
-        DetailTitle.Text = SchoolMessenger.Shared.MessageText.Excerpt(detail.Message.Title, 200);
+        DetailTitle.Text = SchoolMessenger.Shared.MessageText.Excerpt(SchoolMessenger.Shared.MessageText.Tidy(detail.Message.Title), 200);
         DetailTitle.Visibility = detail.Message.Title == SchoolMessenger.Shared.MessageText.Excerpt(detail.Message.Body, 80) ? Visibility.Collapsed : Visibility.Visible;
         DetailMeta.Text = $"{detail.Message.SenderName}   ·   {DateTimeOffset.FromUnixTimeMilliseconds(detail.Message.CreatedAt).ToLocalTime():yyyy.MM.dd HH:mm}   ·   수신 {detail.Recipients.Length}명";
         DetailAvatar.Content = Avatar.Create(detail.Message.SenderName, 32);
@@ -105,17 +149,16 @@ public partial class MailboxWindow : Window
         RecallButton.IsEnabled=detail.Recipients.Any(r=>r.ReadAt is null);
         RecallButton.ToolTip="안 읽은 수신자가 한 명 이상 남아 있으면 회수할 수 있습니다.";
         SubmissionButton.Visibility = detail.SubmissionRequest && main.Feature("tasks") ? Visibility.Visible : Visibility.Collapsed;
-        var index = messages.ToList().FindIndex(m => m.Id == id);
+        var index = all.FindIndex(m => m.Id == id);
         if (index >= 0)
         {
-            rendering = true;
-            messages[index] = messages[index] with { ReadAt = detail.Recipients.FirstOrDefault(r => r.Id == Api.Session!.User!.Id)?.ReadAt, ReadCount = detail.Recipients.Count(r => r.ReadAt is not null) };
-            MessageList.SelectedItem = messages[index];
-            rendering = false;
+            all[index] = all[index] with { ReadAt = detail.Recipients.FirstOrDefault(r => r.Id == Api.Session!.User!.Id)?.ReadAt, ReadCount = detail.Recipients.Count(r => r.ReadAt is not null) };
+            Render(id);
         }
         await main.UpdateUnread();
         if (version != taskPromptVersion) return;
         FileList.ItemsSource = detail.Attachments; ReceiptList.ItemsSource = detail.Recipients;
+        ReceiptCount.Text = $"확인 {detail.Recipients.Count(r => r.ReadAt is not null)} · 미확인 {detail.Recipients.Count(r => r.ReadAt is null)}";
         AttachmentHeader.Visibility = detail.Attachments.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyHint.Visibility = Visibility.Collapsed; DetailPanel.Visibility = Visibility.Visible;
         LoadTaskPrompt(id);
@@ -175,13 +218,13 @@ public partial class MailboxWindow : Window
 
     async void Reply(object sender, RoutedEventArgs e)
     {
-        if (detail is not null) await main.WriteMessage(detail.Message.SenderId, "답장: " + detail.Message.Title);
+        if (detail is not null) await main.WriteMessage(detail.Message.SenderId, SchoolMessenger.Shared.MessageText.ReplyTitle(detail.Message.Title));
     }
     // Forwarding starts a new message with the original text; attachments stay with the original and are not re-sent.
     async void Forward(object sender, RoutedEventArgs e)
     {
         if (detail is null) return; var m = detail.Message;
-        await main.WriteMessage(title: "전달: " + m.Title, forwardBody: string.Join(Environment.NewLine, "", "", "---------- 전달한 메시지 ----------", "보낸 사람: " + m.SenderName, "제목: " + m.Title, "", m.Body));
+        await main.WriteMessage(title: SchoolMessenger.Shared.MessageText.ForwardTitle(m.Title), forwardBody: string.Join(Environment.NewLine, "", "", "---------- 전달한 메시지 ----------", "보낸 사람: " + m.SenderName, "제목: " + m.Title, "", m.Body));
     }
     async void Recall(object sender,RoutedEventArgs e)
     {
@@ -205,6 +248,7 @@ public partial class MailboxWindow : Window
         if(RecallButton.IsEnabled)throw new InvalidOperationException("모두 읽은 상태에서 회수 버튼이 활성화되었습니다.");
     }
     void OpenSubmission(object sender, RoutedEventArgs e) { if (detail is not null) new WorkWindow(main, detail.SubmissionRequestId ?? detail.Message.Id).Show(); }
+    void ShowFolder(object sender, RoutedEventArgs e) => Downloads.ShowFile(((FrameworkElement)sender).Tag as Attachment);
     async void Download(object sender, RoutedEventArgs e)
     {
         var button = (System.Windows.Controls.Button)sender;

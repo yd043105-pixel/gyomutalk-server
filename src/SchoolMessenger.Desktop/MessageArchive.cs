@@ -47,23 +47,36 @@ public sealed class MessageArchive(string root,Api api)
         return result.ToArray();
     }
     public void DropRoom(string room){rooms.Remove(room);File.Delete(Named("chat-",room));}
-    // Saved first and confirmed after, so a crash in between only means fetching the same messages again.
-    public async Task KeepRoom(string room)
+    // Lines pushed by the server (ChatEntry) join the room here at once; KeepRoom saves them and tells the server a moment later.
+    public ChatEntry[] Append(string room,IEnumerable<ChatEntry> entries)
+    {
+        var known=ChatEntries(room);var have=known.Select(e=>e.Sequence).ToHashSet();
+        var added=entries.Where(e=>have.Add(e.Sequence)).OrderBy(e=>e.Sequence).ToArray();
+        if(added.Length>0)rooms[room]=known.Concat(added).OrderBy(e=>e.Sequence).ToArray();
+        return added;
+    }
+    // Saved first and confirmed after, so a crash in between only means fetching the same messages again. Returns the lines
+    // that were not here yet (a push that never arrived).
+    public async Task<ChatEntry[]> KeepRoom(string room)
     {
         await gate.WaitAsync();
         try
         {
-            var kept=ChatEntries(room).ToDictionary(e=>e.Sequence);long newest=0;long? before=null;
+            var kept=ChatEntries(room).ToDictionary(e=>e.Sequence);var before0=kept.Keys.ToHashSet();var found=new List<ChatEntry>();long newest=0;long? before=null;
             while(true)
             {
                 var page=await api.Get<ChatEntry[]>($"api/chats/{room}/messages"+(before is{}?"?before="+before:""));
                 foreach(var entry in page){kept[entry.Sequence]=entry;newest=Math.Max(newest,entry.Sequence);}
                 if(page.Length<100)break;before=page[0].Sequence;
             }
-            if(newest==0)return;
+            if(newest==0)return [];
+            // Lines pushed while the server was asked stay too.
+            foreach(var entry in ChatEntries(room))kept.TryAdd(entry.Sequence,entry);
             var all=kept.Values.OrderBy(e=>e.Sequence).ToArray();Write(Named("chat-",room),all);rooms[room]=all;
+            found.AddRange(all.Where(e=>!before0.Contains(e.Sequence)));
             // A server not yet updated cannot take the confirmation; it hands the same messages out again until it can.
             try{await api.Send<JsonElement>(HttpMethod.Post,$"api/chats/{room}/stored",new{sequence=newest});}catch(ApiRequestException){}
+            return found.ToArray();
         }
         finally{gate.Release();}
     }
@@ -112,13 +125,18 @@ public sealed class MessageArchive(string root,Api api)
         Directory.CreateDirectory(directory);var path=FilePath(value.Message.Id);var temporary=path+".tmp";
         try{File.WriteAllBytes(temporary,ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(value),null,DataProtectionScope.CurrentUser));File.Move(temporary,path,true);}
         finally{if(File.Exists(temporary))File.Delete(temporary);}
+        details[value.Message.Id]=value;
         Suggest(value);
     }
-    public void Remove(string id){recalled.Add(id);File.Delete(FilePath(id));if(Book().Remove(id))Write(SuggestionsPath,Book());}
+    public void Remove(string id){recalled.Add(id);details.Remove(id);File.Delete(FilePath(id));if(Book().Remove(id))Write(SuggestionsPath,Book());}
+    // Each copy is unlocked from disk once and then kept: the mailbox fills up to 100 titles from here on every refresh, and
+    // opening and decrypting each file again (with the virus scanner looking at every one) was what made the list stutter.
+    readonly Dictionary<string,Detail?> details=new();
     public Detail? Load(string id)
     {
+        if(details.TryGetValue(id,out var known))return known;
         var path=FilePath(id);if(!File.Exists(path))return null;
-        try{return JsonSerializer.Deserialize<Detail>(ProtectedData.Unprotect(File.ReadAllBytes(path),null,DataProtectionScope.CurrentUser));}
+        try{return details[id]=JsonSerializer.Deserialize<Detail>(ProtectedData.Unprotect(File.ReadAllBytes(path),null,DataProtectionScope.CurrentUser));}
         catch(Exception error)when(error is IOException or JsonException or CryptographicException){return null;}
     }
     // Server answers carry fresh receipts and attachment state; the body comes from here once the server let it go.
@@ -134,37 +152,49 @@ public sealed class MessageArchive(string root,Api api)
         foreach(var path in Directory.EnumerateFiles(directory,"*.dpapi").Where(p=>Guid.TryParseExact(Path.GetFileNameWithoutExtension(p),"N",out _)))
             if(Load(Path.GetFileNameWithoutExtension(path)) is{} value&&(value.Message.Title.Contains(query,StringComparison.CurrentCultureIgnoreCase)||value.Message.Body.Contains(query,StringComparison.CurrentCultureIgnoreCase)))yield return value;
     }
-    async Task Keep(string id)
+    // Returns whether the copy is here, so the server can be told (in one request for many: Confirm).
+    async Task<bool> Fetch(string id)
     {
-        if(Load(id) is null)
-        {
-            // A network failure propagates so the sync cursor stays put; a refusal (recalled, no access) is final.
-            Detail value;try{value=await api.Get<Detail>("api/messages/"+id+"?peek=true");}catch(ApiRequestException){return;}
-            if(value.Message.Purged)return;Save(value);
-        }
-        try{await api.Send<JsonElement>(HttpMethod.Post,"api/messages/"+id+"/stored");}catch(ApiRequestException){}
+        if(Load(id) is not null)return true;
+        // A network failure propagates so the sync cursor stays put; a refusal (recalled, no access) is final.
+        Detail value;try{value=await api.Get<Detail>("api/messages/"+id+"?peek=true");}catch(ApiRequestException){return false;}
+        if(value.Message.Purged)return false;Save(value);return true;
     }
-    public async Task Synchronize()
+    async Task Confirm(IReadOnlyCollection<string> ids)
+    {
+        foreach(var part in ids.Chunk(500))
+        {
+            try{await api.Send<JsonElement>(HttpMethod.Post,"api/messages/stored",new{ids=part});continue;}
+            catch(ApiRequestException error)when(error.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.MethodNotAllowed){}
+            // A server not yet updated takes them one by one.
+            foreach(var id in part)try{await api.Send<JsonElement>(HttpMethod.Post,"api/messages/"+id+"/stored");}catch(ApiRequestException){}
+        }
+    }
+    // surveys: also look for anonymous answers to keep, which only the full check every few minutes needs (it asked for the
+    // whole survey list on every new message).
+    public async Task Synchronize(bool surveys=true)
     {
         Directory.CreateDirectory(directory);var cursorPath=Path.Combine(directory,"cursor");
         var cursor=File.Exists(cursorPath)&&long.TryParse(File.ReadAllText(cursorPath),out var saved)?saved:0;
         for(var page=0;page<10;page++)
         {
             var changes=await api.Get<JsonElement>("api/messages/changes?after="+cursor);
-            foreach(var entry in changes.GetProperty("events").EnumerateArray())
-                switch(entry.GetProperty("kind").GetString())
-                {
-                    case "MessageRecalled":Remove(entry.GetProperty("resourceId").GetString()!);break;
-                    case "NewMessage" or "SentMessage":await Keep(entry.GetProperty("resourceId").GetString()!);break;
-                    case "ChatChanged":try{await KeepRoom(entry.GetProperty("resourceId").GetString()!);}catch(ApiRequestException){}break;
-                }
+            // Each message and each room once: 200 chat lines in one room are one fetch of that room, not 200 (a morning sign-in
+            // after a busy evening went past the server's 600 requests a minute).
+            var events=changes.GetProperty("events").EnumerateArray().Select(e=>(Kind:e.GetProperty("kind").GetString(),Id:e.GetProperty("resourceId").GetString()!)).ToArray();
+            var gone=events.Where(e=>e.Kind=="MessageRecalled").Select(e=>e.Id).ToHashSet();
+            var kept=new List<string>();
+            foreach(var id in events.Where(e=>e.Kind is "NewMessage" or "SentMessage").Select(e=>e.Id).Distinct().Where(id=>!gone.Contains(id)))if(await Fetch(id))kept.Add(id);
+            if(kept.Count>0)await Confirm(kept);
+            foreach(var id in gone)Remove(id);
+            foreach(var room in events.Where(e=>e.Kind=="ChatChanged").Select(e=>e.Id).Distinct())try{await KeepRoom(room);}catch(ApiRequestException){}
             var next=changes.GetProperty("cursor").GetInt64();
             // Written only when it moves: a file rewritten every few seconds keeps the PC's virus scanner busy.
             if(next!=cursor){cursor=next;var temporary=cursorPath+".tmp";File.WriteAllText(temporary,cursor.ToString(System.Globalization.CultureInfo.InvariantCulture));File.Move(temporary,cursorPath,true);}
             if(!changes.GetProperty("hasMore").GetBoolean())break;
         }
         var me=api.Session!.User!.Id;
-        foreach(var survey in await api.Get<SurveyItem[]>("api/surveys"))
+        if(surveys)foreach(var survey in await api.Get<SurveyItem[]>("api/surveys"))
             if(survey.Anonymous&&survey.OwnerId==me&&survey.ResponseCount>BallotCount(survey.Id))await KeepBallots(await api.Get<SurveyResults>($"api/surveys/{survey.Id}/results"),survey.Id);
         // Once per PC: keep chat that was on the server before PCs became its store.
         var chatsBackfilled=Path.Combine(directory,"chats-backfilled");
@@ -179,7 +209,8 @@ public sealed class MessageArchive(string root,Api api)
             for(var offset=0;;offset+=100)
             {
                 var rows=await api.Get<MessageItem[]>("api/messages?box="+box+"&offset="+offset);
-                foreach(var row in rows)await Keep(row.Id);
+                var kept=new List<string>();foreach(var row in rows)if(await Fetch(row.Id))kept.Add(row.Id);
+                if(kept.Count>0)await Confirm(kept);
                 if(rows.Length<100)break;
             }
         File.WriteAllText(backfilled,"");

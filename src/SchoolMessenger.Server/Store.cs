@@ -24,7 +24,7 @@ public sealed class Store : IDisposable
         AttachmentBackupEnabled = config.GetValue("School:AttachmentBackup", false);
         Directory.CreateDirectory(Files);
         lease = BackendDatabase.Acquire(Root);
-        using (var migrated = Open()) BackendDatabase.Migrate(migrated, Root);
+        using (var migrated = Open()) { BackendDatabase.Migrate(migrated, Root); DeviceSessions.Upgrade(migrated); }
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = """

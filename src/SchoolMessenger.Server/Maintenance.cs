@@ -14,8 +14,8 @@ public sealed class MessageHub(Presence presence, Store store, IHostEnvironment 
         var id = Context.UserIdentifier!;
         var identity = new LiveConnection(Context, id, Context.User!.FindFirstValue("version"),Context.User!.FindFirstValue("sid"),
             Context.GetHttpContext() is { } http ? Presence.Computer(http, environment.IsDevelopment()) : "");
-        // A computer that was already signed in before another one took over does not come back online.
-        if (!identity.Valid(store) || presence.Elsewhere(id, identity.Computer)) { Context.Abort(); return; }
+        // A computer that was already signed in before another one took over does not come back online: its sign-in was ended.
+        if (!identity.Valid(store)) { Context.Abort(); return; }
         presence.Live[Context.ConnectionId] = identity;
         presence.Connections[Context.ConnectionId] = id;
         presence.InitializeActivity(Context.ConnectionId);
@@ -46,9 +46,16 @@ public sealed partial class Presence
     public ConcurrentDictionary<string, LiveConnection> Live { get; } = new();
     public ConcurrentDictionary<string, string> Connections { get; } = new();
     public bool Online(string userId) => Connections.Values.Contains(userId);
-    // The server PC itself ("local", where the administrator program runs) neither blocks nor is blocked.
-    public bool Elsewhere(string userId, string computer) => computer != "local" &&
-        Live.Values.Any(live => live.UserId == userId && live.Computer != "local" && live.Computer != computer);
+    // The computers left behind by a sign-in elsewhere hear why at once, then lose their connection.
+    public async Task SignOutElsewhere(IHubContext<MessageHub> hub, string userId, string computer)
+    {
+        if (computer == "local") return;
+        foreach (var (id, live) in Live.Where(p => p.Value.UserId == userId && p.Value.Computer != "local" && p.Value.Computer != computer).ToArray())
+        {
+            try { await hub.Clients.Client(id).SendAsync("SessionEnded", "elsewhere"); } catch (Exception e) when (e is IOException or InvalidOperationException) { }
+            Live.TryRemove(id, out _); Connections.TryRemove(id, out _); RemoveActivity(id); live.Context.Abort();
+        }
+    }
     // Which computer a request comes from. Every loopback address is this server PC; tests name a computer themselves.
     public static string Computer(HttpContext context, bool development)
     {

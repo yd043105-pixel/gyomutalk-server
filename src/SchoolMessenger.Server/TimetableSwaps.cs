@@ -599,7 +599,7 @@ public sealed partial class Timetables
     {
         var order = string.CompareOrdinal(position.Date, TimetableData.Today);
         if (order != 0) return order < 0;
-        var now = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(9)).ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        var now = TimetableData.KoreaNow.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
         return Clock(position, grades) is { } time && string.CompareOrdinal(time.Start, now) <= 0;
     }
 

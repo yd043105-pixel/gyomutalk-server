@@ -29,7 +29,7 @@ public partial class RemoteWindow : Window
     {
         if (!RemoteDesktop.ValidFrame(jpeg)) throw new InvalidOperationException("잘못된 화면 데이터입니다.");
         using var stream = new MemoryStream(jpeg); var image = new BitmapImage(); image.BeginInit(); image.CacheOption = BitmapCacheOption.OnLoad; image.StreamSource = stream; image.EndInit(); image.Freeze();
-        if (image.PixelWidth > 1280 || image.PixelHeight > 1280) throw new InvalidOperationException("화면 크기 제한을 넘었습니다."); ScreenImage.Source = image;
+        if (image.PixelWidth > RemoteDesktop.MaxFramePixels || image.PixelHeight > RemoteDesktop.MaxFramePixels) throw new InvalidOperationException("화면 크기 제한을 넘었습니다."); ScreenImage.Source = image;
     }
     async void Accept(object sender, RoutedEventArgs e)
     { AcceptButton.IsEnabled = false; try { await client.Accept(AllowControl.IsChecked == true); } catch (Exception error) { Feedback.Text = error.Message; AcceptButton.IsEnabled = true; } }

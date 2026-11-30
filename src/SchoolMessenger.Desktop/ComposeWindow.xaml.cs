@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Text.Json;
 using System.Security.Cryptography;
 using System.Windows;
+using System.Windows.Input;
 using SchoolMessenger.Contracts;
 using SchoolMessenger.Shared;
 
@@ -27,6 +28,8 @@ public partial class ComposeWindow : Window
         main.RegisterWorkWindow(this); Resources = main.Resources;
         InitializeComponent(); StatusTone.Watch(Feedback);
         InitializeEditor(); InitializeAi(); InitializeRecipientInput();
+        // Ctrl+Enter sends from anywhere in the window, as the 보내기 button does.
+        PreviewKeyDown += (_, e) => { if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control && SendButton.IsEnabled) { e.Handled = true; Send(SendButton, new RoutedEventArgs()); } };
         PreviewKeyDown += async (_, e) => { if (!ClipboardFiles.IsPaste(e) || pending is not null || sending) return; var paths = ClipboardFiles.Take(); if (paths.Length == 0) return; e.Handled = true; await AddPaths(paths); };
         SubmissionDate.SelectedDate = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(9)).Date.AddDays(7);
         // Collected files are handed in through the task list, so the option goes with that menu.

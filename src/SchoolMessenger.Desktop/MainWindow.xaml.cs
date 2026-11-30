@@ -60,7 +60,7 @@ public partial class MainWindow : Window
         {
             var file = Path.Combine(LocalDirectory, "preferences.json");
             if (File.Exists(file) && JsonSerializer.Deserialize<Preferences>(File.ReadAllText(file)) is { } preferences)
-            { MutedRooms.UnionWith(preferences.MutedRooms ?? []); schoolPick.Set(preferences.SchoolName, preferences.SchoolAddress); ServerAddress.Text = connectedAddress = preferences.ServerAddress; UsernameBox.Text = preferences.Username; Quiet.IsChecked = preferences.Quiet; DoNotDisturb.IsChecked = preferences.DoNotDisturb; RememberLogin.IsChecked = preferences.AutoLogin; Favorites = preferences.Favorites.ToHashSet(); Appearance.Apply(preferences.ThemeId, preferences.Glass); SetAutomaticAway(preferences.IdleMinutes); CompactRoster = preferences.CompactRoster; }
+            { MutedRooms.UnionWith(preferences.MutedRooms ?? []); schoolPick.Set(preferences.SchoolName, preferences.SchoolAddress); ServerAddress.Text = connectedAddress = preferences.ServerAddress; UsernameBox.Text = preferences.Username; Quiet.IsChecked = preferences.Quiet; DoNotDisturb.IsChecked = preferences.DoNotDisturb; RememberLogin.IsChecked = preferences.AutoLogin; Favorites = preferences.Favorites.ToHashSet(); Appearance.Apply(preferences.ThemeId, preferences.Glass); SetAutomaticAway(preferences.IdleMinutes); CompactRoster = preferences.Layout >= 1 ? preferences.CompactRoster : true; PinnedRooms.Clear(); PinnedRooms.AddRange((preferences.PinnedRooms ?? []).Distinct()); }
         }
         catch (Exception error) when (error is IOException or JsonException) { LoginMessage("설정을 읽지 못했습니다. 서버 주소를 확인하세요."); }
         loginOptionsReady = true;
@@ -89,7 +89,7 @@ public partial class MainWindow : Window
                 return;
             }
             await Api.RefreshSession();
-            if (Api.Session?.User is null) { await Disconnect(); LoginMessage("로그인 만료. 다시 로그인하세요."); return; }
+            if (Api.Session?.User is null) { var why = Api.Ended; await Disconnect(); LoginMessage(Api.EndedText(why)); return; }
             await Refresh();
             if (hub?.State == HubConnectionState.Disconnected) await ConnectNotifications();
         });
@@ -98,6 +98,7 @@ public partial class MainWindow : Window
             if(Environment.GetCommandLineArgs().Contains("--verify-admin")){await VerifyAdministratorUi();return;}
             if (Environment.GetCommandLineArgs().Contains("--verify-ui")) { await VerifyUi(); return; }
             if (Environment.GetCommandLineArgs().Contains("--verify-idle")) { await VerifyIdle(); return; }
+            if (Environment.GetCommandLineArgs().Contains("--verify-send")) { await VerifySend(); return; }
             if (startup.Enabled) { try { startup.SetEnabled(true); } catch (Exception error) { LoginMessage("자동 실행 설정을 갱신하지 못했습니다: " + error.Message); } }
             if (RememberLogin.IsChecked == true) { await TryAutomaticLogin(); if (savedLogin.Exists) timer.Start(); }
         };
@@ -113,9 +114,9 @@ public partial class MainWindow : Window
         }
         RememberLogin.IsChecked = true; SavePreferences();
     }
-    public void SavePreferences() => File.WriteAllText(Path.Combine(LocalDirectory, "preferences.json"), JsonSerializer.Serialize(new Preferences(ServerAddress.Text, UsernameBox.Text, Quiet.IsChecked, Favorites.ToArray(), DoNotDisturb.IsChecked, RememberLogin.IsChecked == true, Appearance.Selected, Appearance.Glass,AutomaticAwayMinutes,schoolPick.Selected?.Name ?? SchoolSearch.Text.Trim(),schoolPick.Selected?.Address ?? "",MutedRooms.ToArray(),CompactRoster)));
+    public void SavePreferences() => File.WriteAllText(Path.Combine(LocalDirectory, "preferences.json"), JsonSerializer.Serialize(new Preferences(ServerAddress.Text, UsernameBox.Text, Quiet.IsChecked, Favorites.ToArray(), DoNotDisturb.IsChecked, RememberLogin.IsChecked == true, Appearance.Selected, Appearance.Glass,AutomaticAwayMinutes,schoolPick.Selected?.Name ?? SchoolSearch.Text.Trim(),schoolPick.Selected?.Address ?? "",MutedRooms.ToArray(),CompactRoster,PinnedRooms.ToArray(),1)));
     // 작게 보기: one short line per person, so a long staff list fits on the screen and folders are found with little scrolling.
-    public bool CompactRoster { get; private set; }
+    public bool CompactRoster { get; private set; } = true;
     public void SetCompactRoster(bool compact) { CompactRoster = compact; RenderTree(); }
     void OpenAppearance(object sender, RoutedEventArgs e) => new AppearanceWindow(this).ShowDialog();
     void OpenAi(object sender, RoutedEventArgs e) => new AiWindow(this).ShowDialog();
@@ -213,7 +214,7 @@ public partial class MainWindow : Window
             if (!savedLogin.Restore(Api, UsernameBox.Text.Trim())) { LoginMessage("자동 로그인 기간이 끝났습니다. 다시 로그인하세요."); return; }
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await Api.RefreshSession(timeout.Token);
-            if (Api.Session?.User is null) { savedLogin.Clear(); timer.Stop(); LoginMessage("계정이 변경되었거나 자동 로그인이 만료되었습니다. 다시 로그인하세요."); return; }
+            if (Api.Session?.User is null) { savedLogin.Clear(); timer.Stop(); LoginMessage("자동 로그인을 하지 못했습니다. " + Api.EndedText(Api.Ended)); return; }
             await EnterWorkspace(); LoginMessage("",false);
         }
         catch (Exception error) when (error is System.Security.Cryptography.CryptographicException or JsonException)
@@ -236,8 +237,17 @@ public partial class MainWindow : Window
         // A file handed in or taken back: the 할 일 and 제출 현황 windows that are open.
         hub.On<string>("SubmissionChanged", _ => { Dispatcher.InvokeAsync(() => Gather("read", RefreshWindows)); return Task.CompletedTask; });
         hub.On("PresenceChanged", () => { Dispatcher.InvokeAsync(() => Gather("people", RefreshPeople)); return Task.CompletedTask; });
-        hub.On<string>("ChatChanged", id => Dispatcher.InvokeAsync(() => Run(async () => { ChatChanged?.Invoke(id); if (Feature("chat")) await NotifyChat(id); })).Task.Unwrap());
+        // A chat line arrives with its words (ChatEntry) and is added where it shows; the ChatChanged that follows for the same
+        // room then only has the line saved, instead of every chat window fetching its room and the room list again.
+        hub.On<string, JsonElement>("ChatEntry", (room, entry) => Dispatcher.InvokeAsync(() => ChatArriving(room, entry)).Task);
+        hub.On<string>("ChatChanged", id => Dispatcher.InvokeAsync(() => Run(async () =>
+        {
+            if (chatPushedAt.TryGetValue(id, out var at) && DateTime.UtcNow - at < TimeSpan.FromSeconds(5)) { KeepChatSoon(id); return; }
+            ChatChanged?.Invoke(id); if (Feature("chat")) await NotifyChat(id);
+        })).Task.Unwrap());
         hub.On<string>("SurveyChanged", id => Dispatcher.InvokeAsync(() => Run(async () => { SurveyChanged?.Invoke(id); if (Feature("survey")) await NotifySurvey(id); })).Task.Unwrap());
+        // Signed in on another computer: this one stops at once and says why, instead of finding out minutes later.
+        hub.On<string>("SessionEnded", reason => Dispatcher.InvokeAsync(async () => { if (Api is null) return; await Disconnect(); LoginMessage(Api.EndedText(reason)); }).Task.Unwrap());
         hub.On("FeaturesChanged",()=>Dispatcher.InvokeAsync(()=>Run(RefreshFeatures)).Task.Unwrap());
         hub.On<string,long>("TimetableChanged",(date,revision)=>Dispatcher.InvokeAsync(()=>Run(NotifyTimetable)).Task.Unwrap());
         hub.On("TimetableAvailabilityChanged",()=>Dispatcher.InvokeAsync(()=>Run(async()=>{await RefreshTimetableAvailability();})).Task.Unwrap());
@@ -266,10 +276,12 @@ public partial class MainWindow : Window
             do
             {
                 messagesPending = false;
-                await Archive.Synchronize(); await UpdateUnread();
+                await Archive.Synchronize(surveys: false); await UpdateUnread();
                 var incoming = await Api.Get<MessageItem[]>("api/messages?box=received");
                 foreach (var message in incoming) knownIncoming.Add(message.Id);
-                await RefreshWindows();
+                // A message touches the mailbox and the 할 일 list, not the chat, survey or remote windows.
+                foreach (var window in SessionWindows.OfType<MailboxWindow>().ToArray()) await window.Reload();
+                foreach (var window in SessionWindows.OfType<WorkWindow>().ToArray()) await window.Reload();
             } while (messagesPending);
         }
         finally { refreshing = false; }
@@ -648,6 +660,32 @@ public partial class MainWindow : Window
             var received = Downloads.FreePath("가상 보고서.pdf"); File.WriteAllText(received, "synthetic");
             if (Path.GetDirectoryName(received) != Downloads.Folder || Path.GetFileName(Downloads.FreePath("가상 보고서.pdf")) != "가상 보고서 (2).pdf") throw new InvalidOperationException("받은 파일 폴더·같은 이름 처리 오류");
             File.Delete(received);
+            // A ChatGPT sign-in started and not finished leaves ChatGPT chosen; Codex connected afterwards is used for 다듬기.
+            var aiBefore = Ai.Current;
+            try
+            {
+                Ai.Save(new Ai.Settings(Ai.ChatGpt, Accounts: new() { [Ai.ChatGpt] = new(ClientId: "synthetic"), [Ai.Codex] = new(Model: Ai.CodexDefault) }));
+                if (Ai.InUse != Ai.Codex || !Ai.Ready) throw new InvalidOperationException("연결 안 된 AI가 골라져 있으면 연결된 AI로 다듬지 못함");
+            }
+            finally { Ai.Save(aiBefore); }
+            // Reply titles keep one 답장, and a conversation shares its topic.
+            if (SchoolMessenger.Shared.MessageText.ReplyTitle("답장: 답장: 회의 안내") != "답장: 회의 안내" || SchoolMessenger.Shared.MessageText.ForwardTitle("전달: 답장: 회의") != "전달: 회의"
+                || SchoolMessenger.Shared.MessageText.Topic("RE: 답장:회의 안내") != "회의 안내" || SchoolMessenger.Shared.MessageText.Tidy("회의 안내") != "회의 안내") throw new InvalidOperationException("답장 제목 정리 오류");
+            // Installers of updates already run are removed; one still waiting to run stays.
+            var staging=Path.Combine(Path.GetTempPath(),"gyomutalk-staging-check-"+Guid.NewGuid().ToString("N"));var done=Path.Combine(staging,Guid.NewGuid().ToString("N"));var waiting=Path.Combine(staging,Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(done);Directory.CreateDirectory(waiting);File.WriteAllText(Path.Combine(done,"result.txt"),"installed");File.WriteAllText(Path.Combine(done,"update.exe"),"x");File.WriteAllText(Path.Combine(waiting,"update.exe"),"x");
+                DesktopUpdater.CleanStaged(staging);
+                if(Directory.Exists(done)||!Directory.Exists(waiting))throw new InvalidOperationException("업데이트 설치파일 정리 오류");
+            }
+            finally{Directory.Delete(staging,true);}
+            // A room booked by lesson reads as its lessons only; the evening keeps the clock.
+            long At(string time)=>DateTimeOffset.Parse("2026-12-01T"+time+":00+09:00").ToUnixTimeMilliseconds();
+            if(SchoolMessenger.Contracts.SchoolDay.BookingText(1,At("09:00"),At("11:50"))!="1~3교시"||SchoolMessenger.Contracts.SchoolDay.BookingText(3,At("12:50"),At("13:40"))!="4교시"
+                ||SchoolMessenger.Contracts.SchoolDay.BookingText(1,At("18:00"),At("20:00"))!="18:00–20:00")throw new InvalidOperationException("특별실 예약 교시 표시 오류");
+            // A copy of the roster setting from before 작게 became the default reads small; a choice made since stays.
+            if (JsonSerializer.Deserialize<Preferences>("{\"ServerAddress\":\"\",\"Username\":\"\",\"Quiet\":false,\"Favorites\":[],\"CompactRoster\":false}")!.Layout != 0) throw new InvalidOperationException("이전 설정 파일 읽기 오류");
             // A first start comes with 자동 실행 and 자동 로그인 ticked.
             ApplyFirstRunDefaults();
             if (!startup.Enabled || AutoStartCheck.IsChecked != true || RememberLogin.IsChecked != true) throw new InvalidOperationException("첫 실행 기본값(자동 실행·자동 로그인) 설정 실패");
@@ -707,6 +745,8 @@ public partial class MainWindow : Window
             if (!VisibleContacts().Any() || VisibleContacts().Any(p => !p.Available)) throw new InvalidOperationException("접속 중 필터 실패");
             AllFilter.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             if (VisibleContacts().Length != people.Length) throw new InvalidOperationException("전체 교직원 필터 실패");
+            // A new PC starts with the small roster; the checks below look at the large one (photos and presence marks), then switch.
+            if(!CompactRoster)throw new InvalidOperationException("새 PC의 조직도 보기가 '작게'가 아님");SetCompactRoster(false);
             foreach(var contact in OrganizationTree.Items.OfType<TreeViewItem>().SelectMany(r=>r.Items.OfType<TreeViewItem>()).SelectMany(r=>r.Items.OfType<TreeViewItem>()))
             {
                 if(contact.Tag is not Person person||contact.Header is not Grid panel)continue;
@@ -795,6 +835,14 @@ public partial class MainWindow : Window
             if (messages.Length == 0) throw new InvalidOperationException("메시지 검증 데이터 없음");
             await inbox.ShowMessage(messages[0].Id); SavePreview(inbox, Path.Combine(directory, "mailbox-preview.png"));
             Archive.Verify(Archive.Merge(await Api.Get<Detail>("api/messages/"+messages[0].Id)));
+            // A reply sent back twice reads "답장:" once and folds under the message it answers.
+            var self = Api.Session!.User!.Id;
+            foreach (var subject in new[] { "협의회 안건", "답장: 답장: 협의회 안건" })
+                await Api.Send<JsonElement>(HttpMethod.Post, "api/messages", new { clientId = Guid.NewGuid().ToString("N"), title = subject, body = "가상 협의 안건입니다.", recipientIds = new[] { self }, attachmentIds = Array.Empty<string>(), all = false });
+            await inbox.Reload();
+            var (closedRows, openRows) = inbox.VerifyThread("협의회 안건");
+            if (closedRows != 1 || openRows != 2) throw new InvalidOperationException($"답장 대화 펼치기 실패: 접힘 {closedRows}줄, 펼침 {openRows}줄");
+            SavePreview(inbox, Path.Combine(directory, "mailbox-thread-preview.png"));
             ((System.Windows.Controls.Button)inbox.Template.FindName("CloseAction", inbox)).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             for (var i = 0; i < 20 && inbox.IsVisible; i++) await Task.Delay(25);
             if (inbox.IsVisible) throw new InvalidOperationException("제목줄 닫기 버튼 실패");
@@ -825,7 +873,7 @@ public partial class MainWindow : Window
         catch (Exception error) { Directory.CreateDirectory("artifacts"); File.WriteAllText("artifacts/ui-error.txt", error.ToString()); exiting = true; System.Windows.Application.Current.Shutdown(1); }
     }
 }
-record Preferences(string ServerAddress, string Username, bool Quiet, string[] Favorites, bool DoNotDisturb = false, bool AutoLogin = false, string ThemeId = "blue", bool Glass = true,int IdleMinutes=5,string SchoolName="",string SchoolAddress="",string[]? MutedRooms=null,bool CompactRoster=false);
+record Preferences(string ServerAddress, string Username, bool Quiet, string[] Favorites, bool DoNotDisturb = false, bool AutoLogin = false, string ThemeId = "blue", bool Glass = true,int IdleMinutes=5,string SchoolName="",string SchoolAddress="",string[]? MutedRooms=null,bool CompactRoster=true,string[]? PinnedRooms=null,int Layout=0);
 // A person's right-click menu in the 조직도, made when it is first opened: built for every row at every redraw, the
 // menus cost more than the rows themselves.
 sealed class PersonRowMenu(Action<ContextMenu> build) : ContextMenu

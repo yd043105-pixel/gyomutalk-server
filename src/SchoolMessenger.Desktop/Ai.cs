@@ -74,7 +74,10 @@ public static class Ai
         File.Move(temporary, file, true);
     }
 
-    public static string? InUse => Current.Use is { } use && Current.Connected(use) && Current.Of(use).Model is { Length: > 0 } ? use : null;
+    static bool Usable(string provider) => Current.Connected(provider) && Current.Of(provider).Model is { Length: > 0 };
+    // The chosen AI, or the first connected one when the chosen one is not connected: a ChatGPT sign-in that was started
+    // and not finished leaves ChatGPT chosen, and Codex connected afterwards must still work.
+    public static string? InUse => Current.Use is { } use && Usable(use) ? use : Providers.FirstOrDefault(Usable);
     public static bool Ready => InUse is not null;
 
     // ── Asking ──

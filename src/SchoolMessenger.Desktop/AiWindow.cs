@@ -52,9 +52,9 @@ public sealed class AiWindow : Window
         if (connected.Length > 0)
         {
             stack.Children.Add(AdminUi.Group("다듬기에 쓸 AI"));
-            var use = new ComboBox { ItemsSource = connected.Select(Ai.Name).ToArray(), SelectedIndex = Math.Max(0, Array.IndexOf(connected, Ai.Current.Use)), Margin = new Thickness(0, 0, 0, 16) };
+            var use = new ComboBox { ItemsSource = connected.Select(Ai.Name).ToArray(), SelectedIndex = Math.Max(0, Array.IndexOf(connected, Ai.InUse ?? Ai.Current.Use)), Margin = new Thickness(0, 0, 0, 16) };
             AutomationProperties.SetName(use, "다듬기에 쓸 AI");
-            use.SelectionChanged += (_, _) => { if (use.SelectedIndex >= 0 && connected[use.SelectedIndex] != Ai.Current.Use) { Ai.Save(Ai.Current with { Use = connected[use.SelectedIndex] }); Draw(); } };
+            use.SelectionChanged += (_, _) => { if (use.SelectedIndex >= 0 && connected[use.SelectedIndex] != (Ai.InUse ?? Ai.Current.Use)) { Ai.Save(Ai.Current with { Use = connected[use.SelectedIndex] }); Draw(); } };
             stack.Children.Add(use);
         }
         if (problem is not null) { var p = AdminUi.Label(problem, "Danger", 12); p.TextWrapping = TextWrapping.Wrap; p.Margin = new Thickness(0, 0, 0, 12); stack.Children.Add(p); }

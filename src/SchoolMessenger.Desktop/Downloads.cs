@@ -9,6 +9,9 @@ namespace SchoolMessenger.Desktop;
 static class Downloads
 {
     // Test runs (their own data folder) save beside that folder, never into the real documents folder.
+    // Test runs (and the screen tour pressing every button) open no program or folder window; the last one asked for is kept.
+    static bool Testing => Environment.GetEnvironmentVariable("SCHOOL_UI_LOCALDIR") is { Length: > 0 };
+    internal static string? LastShown { get; private set; }
     internal static string Folder => Environment.GetEnvironmentVariable("SCHOOL_UI_LOCALDIR") is { Length: > 0 } test ? Path.Combine(test, "GyomutalkFiles")
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "GyomutalkFiles");
 
@@ -39,12 +42,50 @@ static class Downloads
         return path;
     }
 
-    // Left click: straight into the folder. Returns the saved path, or null when the download was paused or failed.
+    // Left click: into the folder, then the file opens. A file of the same name already there is the teacher's call:
+    // 덮어쓰기 replaces it, 파일명 변경 saves "이름 (2)", 건너뛰기 keeps it and opens it, 취소 does nothing.
+    // Returns the saved path, or null when nothing was saved.
     internal static async Task<string?> ToFolder(Window owner, Api api, Attachment file)
     {
-        var path = FreePath(file.Name);
-        return await AttachmentTransferWindow.Save(owner, api, file.Id, path) ? path : null;
+        Directory.CreateDirectory(Folder);
+        var path = Path.Combine(Folder, CleanName(file.Name));
+        if (File.Exists(path))
+        {
+            switch (Notice.Choose(owner, $"GyomutalkFiles 폴더에 이름이 같은 파일이 있습니다.\n{Path.GetFileName(path)}\n\n어떻게 할까요?", "같은 이름의 파일",
+                ["취소", "건너뛰기", "파일명 변경", "덮어쓰기"], 0))
+            {
+                case 0: return null;
+                case 1: Open(owner, path); return null;
+                case 2: path = FreePath(file.Name); break;
+            }
+        }
+        else if (Directory.Exists(path)) path = FreePath(file.Name);
+        if (!await AttachmentTransferWindow.Save(owner, api, file.Id, path)) return null;
+        Open(owner, path);
+        return path;
     }
+
+    // Opens a saved file with its program. Only the document types the school server accepts are opened by themselves.
+    internal static void Open(Window owner, string path)
+    {
+        if (Testing) { LastShown = path; return; }
+        try { SchoolMessenger.Shared.FilePolicy.Name(path); }
+        catch (SchoolMessenger.Shared.FilePolicyException) { ShowInFolder(path); return; }
+        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose(); }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or FileNotFoundException)
+        { Notice.Show(owner, "파일을 열 프로그램을 찾지 못했습니다. 받은 파일 폴더를 엽니다.\n" + Path.GetFileName(path)); ShowInFolder(path); }
+    }
+
+    // The folder, with the file selected when it is there.
+    internal static void ShowInFolder(string? path)
+    {
+        if (Testing) { LastShown = path ?? Folder; return; }
+        if (path is null || !File.Exists(path)) { OpenFolder(); return; }
+        Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { "/select,", path }, UseShellExecute = false })?.Dispose();
+    }
+
+    // The folder button beside a received file: shows that file in the folder when it was already saved there.
+    internal static void ShowFile(Attachment? file) => ShowInFolder(file is null ? null : Path.Combine(Folder, CleanName(file.Name)));
 
     internal static async Task<string?> SaveAs(Window owner, Api api, Attachment file)
     {
@@ -75,7 +116,7 @@ static class Downloads
     {
         if (button.ContextMenu is not null) return;
         button.ContextMenu = Menu(() => Act(owner, api(), file, run, report, ToFolder), () => Act(owner, api(), file, run, report, SaveAs));
-        button.ToolTip = "누르면 GyomutalkFiles 폴더에 받습니다 · 오른쪽 클릭: 다른 이름으로 저장";
+        button.ToolTip = "누르면 GyomutalkFiles 폴더에 받고 엽니다 · 오른쪽 클릭: 다른 이름으로 저장";
     }
 
     // The right-click menu of a received file: the folder (with its path), another place, and the folder itself.

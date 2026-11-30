@@ -154,17 +154,23 @@ public sealed class RemoteClient(MainWindow main, Api? connectionApi = null) : I
             "text" => input.Text is { Length: > 0 and <= 128 },
             _ => false
         };
+    const long FrameInterval = 125;
     async Task CaptureLoop(string id, PeerLink transport, CancellationToken token)
     {
         try
         {
+            // About eight frames a second (two before), and none while the screen does not change. A slow PC waits as long as
+            // a frame took, so sharing never takes more than about half of one processor core.
+            byte[]? last = null;
             while (!token.IsCancellationRequested)
             {
                 if (!Authorized) throw new InvalidOperationException("서버의 지원 권한을 확인할 수 없습니다.");
+                var started = Environment.TickCount64;
                 var frame = await Task.Run(RemoteDesktop.Capture, token);
                 if (token.IsCancellationRequested) return;
-                await transport.Send(1, frame, token);
-                await Task.Delay(500, token);
+                if (last is null || !frame.AsSpan().SequenceEqual(last)) { await transport.Send(1, frame, token); last = frame; }
+                var spent = Environment.TickCount64 - started;
+                await Task.Delay((int)Math.Clamp(Math.Max(FrameInterval - spent, spent), 20, 500), token);
             }
         }
         catch (Exception error) { if (!token.IsCancellationRequested) await Fail(id, error); }

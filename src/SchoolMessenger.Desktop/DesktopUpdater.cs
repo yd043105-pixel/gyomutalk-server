@@ -69,6 +69,7 @@ internal static class DesktopUpdater
                 else if(pending is not null&&Quiet())_=AutoInstall();
                 started=false;
             };timer.Start();
+            CleanStaged(Folder);
             var result=Path.Combine(Path.GetDirectoryName(setting)!,"last-result.json");
             if(File.Exists(result))
             {
@@ -114,6 +115,18 @@ internal static class DesktopUpdater
         var check=new Button{Content="지금 확인",HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,16,0,0)};check.SetResourceReference(FrameworkElement.StyleProperty,"PrimaryButton");check.Click+=async(_,_)=>{check.IsEnabled=false;check.Content="확인하는 중…";await Check(dialog,true,dialog.Close);};panel.Children.Add(check);dialog.Content=page;return dialog;
     }
     static string Folder=>Path.GetDirectoryName(setting)!;
+    // Each update copies its installer (50~140 MB) into a folder of its own; once it has run (result.txt written) or a day has
+    // passed, nothing reads it again, so it goes when the program next starts instead of piling up on every teacher PC.
+    internal static void CleanStaged(string root)
+    {
+        if(!Directory.Exists(root))return;
+        foreach(var folder in Directory.EnumerateDirectories(root))
+        {
+            if(!Guid.TryParseExact(Path.GetFileName(folder),"N",out _))continue;
+            try{if(File.Exists(Path.Combine(folder,"result.txt"))||DateTime.UtcNow-Directory.GetCreationTimeUtc(folder)>TimeSpan.FromDays(1))Directory.Delete(folder,true);}
+            catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
+        }
+    }
     static DateTimeOffset LastCheck(){try{return DateTimeOffset.FromUnixTimeSeconds(long.Parse(File.ReadAllText(Path.Combine(Folder,"last-check.txt"))));}catch(Exception e)when(e is IOException or FormatException or OverflowException or ArgumentException){return DateTimeOffset.MinValue;}}
     static async Task Check(Window? from,bool manual,Action? before=null,bool startup=false)
     {

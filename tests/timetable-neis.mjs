@@ -182,6 +182,12 @@ try{
  await requestSwap(simple,[],409);
  const complete=[pair(pos(mondayText,1),pos(thursday,1)),pair(pos(mondayText,2),pos(thursday,2))];
  const approval=await requestSwap(complete);
+ // Once its first lesson has started, a waiting request cannot be approved and says why (the test server's clock is moved).
+ await admin.request('dev/clock','POST',{at:Date.parse(thursday+'T10:00:00+09:00')});
+ try{assert.match((await duty.request('timetable/swaps')).find(s=>s.id===approval.id).hold??'',/이미 시작했거나 지났습니다/);}
+ finally{await admin.request('dev/clock','POST',{at:null});}
+ assert.equal((await duty.request('timetable/swaps')).find(s=>s.id===approval.id).hold??null,null);
+ check('a waiting exchange whose lesson has started is held with the reason, and approvable again before that');
  const stage=async (bytes)=>{
   const draft=await duty.upload(bytes,'승인 시간표.xlsx');
   return duty.request('timetable/preview','POST',{draftId:draft.draftId,start:'',end:'',classes:[],teachers:[]});

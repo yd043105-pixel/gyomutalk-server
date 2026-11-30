@@ -78,13 +78,31 @@ public sealed class MessageEditor : RichTextBox
     }
 }
 
-public sealed class MessageBody : TextBlock
+// A received message as it was written. It is a read-only text box rather than a label so the teacher can select
+// part of it and copy (Ctrl+C or the right-click menu).
+public sealed class MessageBody : RichTextBox
 {
+    public MessageBody()
+    {
+        IsReadOnly = true; IsReadOnlyCaretVisible = false; IsDocumentEnabled = true; IsUndoEnabled = false;
+        BorderThickness = new Thickness(0); Background = Brushes.Transparent; Padding = new Thickness(0);
+        // The text box keeps a few pixels inside its edge; pulling it back lines the body up with the title above.
+        Margin = new Thickness(-5, 0, -5, 0);
+        VerticalScrollBarVisibility = ScrollBarVisibility.Disabled; HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        FocusVisualStyle = null; SetResourceReference(ForegroundProperty, "Ink"); SetResourceReference(SelectionBrushProperty, "Blue");
+        ContextMenu = new ContextMenu { Items = { new MenuItem { Header = "복사", Command = ApplicationCommands.Copy, InputGestureText = "Ctrl+C" }, new MenuItem { Header = "모두 선택", Command = ApplicationCommands.SelectAll, InputGestureText = "Ctrl+A" } } };
+        Text = "";
+    }
+    public string Text { get => new TextRange(Document.ContentStart, Document.ContentEnd).Text.TrimEnd('\r', '\n'); set => Show(new Run(value.Replace("\r\n", "\n"))); }
     public void SetFormattedText(string text, MessageFormat? format)
     {
-        Inlines.Clear();
-        if (format is not null && MessageFormatRules.Valid(format, text)) foreach (var style in format.Runs) Inlines.Add(MakeRun(style));
+        if (format is not null && MessageFormatRules.Valid(format, text)) Show(format.Runs.Select(MakeRun).ToArray());
         else Text = text;
+    }
+    void Show(params Inline[] inlines)
+    {
+        var paragraph = new Paragraph { Margin = new Thickness(0) }; paragraph.Inlines.AddRange(inlines);
+        Document = new FlowDocument(paragraph) { PagePadding = new Thickness(0), FontFamily = FontFamily, FontSize = FontSize };
     }
     internal static Run MakeRun(MessageRun style)
     {

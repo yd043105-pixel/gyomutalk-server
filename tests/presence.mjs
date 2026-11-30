@@ -33,17 +33,28 @@ export async function presenceChecks({Client,admin,bob,carol,check,password}) {
   await bob.request('/api/presence/mobile/leave','POST',{},404);
   assert.equal((await get(bob.user.id)).mobile,false);
   check('Retired phone presence endpoints are absent and PC roster mobile flags stay false');
-  // One computer at a time. A saved sign-in on another computer stops working while the account is connected elsewhere.
+  // One computer at a time, the newest winning: a sign-in on another computer ends the one left behind, which is told why.
+  const ended=async(client,reason)=>{await client.request('/api/users','GET',undefined,401);assert.equal(client.lastHeaders.get('x-session-ended'),reason);};
   const lab=new Client();lab.computer='lab-pc';await lab.login(bob.user.username);await lab.request('/api/users');
-  const desk=new Client();desk.computer='desk-pc';await desk.login(bob.user.username);
+  const desk=new Client();desk.computer='desk-pc';await desk.login(bob.user.username);await desk.request('/api/users');
+  await ended(lab,'elsewhere');
   const live=await new RemoteChannel(desk,'/hub').connect();channels.push(live);await live.event('PresenceChanged');
-  await lab.request('/api/users','GET',undefined,401);
-  const other=new Client();other.computer='lab-pc';other.csrf=(await other.request('/api/session')).csrfToken;
-  assert.ok((await other.request('/api/login','POST',{username:bob.user.username,password},409)).error.includes('다른 컴퓨터'));
-  const same=new Client();same.computer='desk-pc';await same.login(bob.user.username);await same.request('/api/users');
-  const server=new Client();await server.login(bob.user.username);await server.request('/api/users');
-  await live.close();await disconnected();
-  await other.login(bob.user.username);await other.request('/api/users');
-  check('A second computer cannot sign in or keep a saved sign-in while the account is connected elsewhere; it can once that computer disconnects');
+  const back=new Client();back.computer='lab-pc';await back.login(bob.user.username);await back.request('/api/users');
+  assert.equal((await live.event('SessionEnded'))[0],'elsewhere');
+  await ended(desk,'elsewhere');await disconnected();
+  // The server PC itself neither ends nor is ended; the same computer signing in again keeps working.
+  const server=new Client();await server.login(bob.user.username);await server.request('/api/users');await back.request('/api/users');
+  const again=new Client();again.computer='lab-pc';await again.login(bob.user.username);await again.request('/api/users');await server.request('/api/users');
+  // One ended from the 다른 PC 접속 list says so; so does one after an administrator changed the account's permissions.
+  for(const s of (await again.request('/api/sessions')).filter(s=>!s.current))await again.request('/api/sessions/'+s.id,'DELETE');
+  await ended(back,'revoked');await again.request('/api/users');
+  // That list also held this test's own sign-in on the server PC; it signs in again for the checks that follow.
+  await bob.login(bob.user.username);
+  const name='가상세션'+Date.now().toString(36);const made=await admin.request('/api/admin/users','POST',{username:name,name,department:'교무기획부',password,isAdmin:false,canBroadcast:false});
+  const moved=new Client();moved.computer='lab-pc';await moved.login(name);await moved.request('/api/users');
+  await admin.request('/api/admin/users/'+made.id,'PATCH',{name,department:'교무기획부',active:true,isAdmin:false,canBroadcast:true});
+  await ended(moved,'changed');
+  await admin.request('/api/admin/users/'+made.id,'PATCH',{name,department:'교무기획부',active:false,isAdmin:false,canBroadcast:true});
+  check('Signing in on another computer ends the sign-in left behind, which hears why (elsewhere, SessionEnded event); the server PC is left alone; ended sign-ins say revoked or changed');
  } finally {for(const channel of channels.reverse())if(!channel.closed)await channel.close();}
 }

@@ -149,7 +149,7 @@ public sealed partial class OfficeWindow
             });
             save.Click+=async(_,_)=>await Run(async()=>
             {
-                if (name.Text.Trim() != s.Name || department.Text.Trim() != s.Department || position.Text.Trim() != s.Position ||
+                if (name.Text.Trim() != s.Name || department.Text.Trim() != s.Department || position.Text.Trim() != s.Position || homeroom.Text.Trim() != s.Homeroom ||
                     (admin.IsChecked == true) != s.Admin || (broadcast.IsChecked == true) != s.Broadcast)
                     await api.Send<JsonElement>(HttpMethod.Patch,"api/admin/users/"+s.Id,new{name=name.Text,department=department.Text,position=position.Text,homeroom=homeroom.Text.Trim(),password="",isAdmin=admin.IsChecked==true,canBroadcast=broadcast.IsChecked==true,active=s.Active});
                 if(calendar.IsChecked!=s.Calendar||rooms.IsChecked!=s.Rooms||courses.IsChecked!=s.Courses)await api.Send<JsonElement>(HttpMethod.Post,"api/admin/office/permissions",new OfficePermissionRequest(s.Id,calendar.IsChecked==true,rooms.IsChecked==true,courses.IsChecked==true));

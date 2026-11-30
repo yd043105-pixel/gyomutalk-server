@@ -13,16 +13,29 @@ public partial class ChatWindow : Window
     readonly MainWindow main;
     readonly Person[] people;
     readonly ObservableCollection<SourceFile> files = [];
+    // The talk on screen: new lines are added to the end instead of the whole conversation being drawn again.
+    readonly ObservableCollection<ChatEntry> lines = [];
+    long readUpTo;
+    bool sendAgain;
+    System.Windows.Threading.DispatcherTimer? readTimer;
     ChatRoom? menuRoom;
     int shown = 100;
     ChatPending? pending;
     bool busy, refreshing, suppressSelection;
     int selectionVersion;
-    public string? RoomId => (Rooms.SelectedItem as ChatRoom)?.Id;
+    // Two kinds of chat window: the list of rooms, and one window per room (several can be open). A room opened from the
+    // list, the roster or a notice gets its own window; the list only lists, pins and opens.
+    readonly bool single;
+    string? only;
+    public bool Single => single;
+    public string? RoomId => single ? only : null;
     string DraftPath(string room) => Path.Combine(main.LocalDirectory, $"chat-{main.Api!.Session!.User!.Id}-{room}.json");
     public ChatWindow(MainWindow main, Person[] people, string[]? selected = null, string? room = null)
     {
-        this.main = main; this.people = people; main.RegisterWorkWindow(this); InitializeComponent(); FilesList.ItemsSource = files; StatusTone.Watch(Feedback); ChatEntry.Me = main.Api?.Session?.User?.Id;
+        this.main = main; this.people = people; main.RegisterWorkWindow(this); InitializeComponent(); FilesList.ItemsSource = files; MessagesList.ItemsSource = lines; StatusTone.Watch(Feedback); ChatEntry.Me = main.Api?.Session?.User?.Id;
+        single = room is not null || selected is { Length: > 0 }; only = room;
+        if (single) { ListColumn.Width = new GridLength(0); ListPane.Visibility = Visibility.Collapsed; Width = 560; MinWidth = 420; }
+        else { ListColumn.Width = new GridLength(1, GridUnitType.Star); RoomColumn.Width = new GridLength(0); ListPane.BorderThickness = new Thickness(0); ChatPane.Visibility = Visibility.Collapsed; Grid.SetColumn(EmptyHost, 0); EmptyHost.Margin = new Thickness(0, 64, 0, 0); Width = 340; MinWidth = 300; Title = "교무톡 · 채팅 목록"; }
         main.ChatChanged += Changed;
         Closed += (_, _) => { main.ChatChanged -= Changed; DiscardFiles(); };
         // Someone reading another window has not read the new message yet; coming back here does.
@@ -34,30 +47,36 @@ public partial class ChatWindow : Window
     }
     async Task Run(Func<Task> action) { try { await action(); } catch (Exception error) { Feedback.Text = error.Message; } }
     async void Changed(string _) => await Run(Refresh);
-    public async Task CreateRoom(string[] ids, string name)
+    // A new room (or the existing one with the same person) opens in its own window; a room window being created becomes it.
+    public async Task<string> CreateRoom(string[] ids, string name)
     {
-        var response = await main.Api!.Send<JsonElement>(HttpMethod.Post, "api/chats", new { memberIds = ids, name });
-        await ReloadRooms(response.GetProperty("id").GetString());
+        var id = (await main.Api!.Send<JsonElement>(HttpMethod.Post, "api/chats", new { memberIds = ids, name })).GetProperty("id").GetString()!;
+        if (single && only is null) { only = id; await ReloadRooms(id); }
+        else { await ReloadRooms(); main.OpenChatRoom(id); }
+        return id;
     }
-    public Task ShowRoom(string room) => ReloadRooms(room);
+    public async Task ShowRoom(string room) { if (single && room == only) await ReloadRooms(room); else main.OpenChatRoom(room); }
+    // Pinned rooms first, the last pinned on top; the rest keep the server's order (newest talk first).
+    ChatRoom[] Order(IEnumerable<ChatRoom> rooms) => rooms.OrderBy(r => main.PinnedRooms.IndexOf(r.Id) is var at and >= 0 ? at : int.MaxValue).ToArray();
     async void NewRoom(object sender, RoutedEventArgs e)
     { var picker = new RecipientWindow(main, people.Where(p => p.Id != main.Api!.Session!.User!.Id).ToArray(), true); if (picker.ShowDialog() == true) await Run(() => CreateRoom(picker.SelectedIds, picker.RoomName)); }
     async Task ReloadRooms(string? select = null)
     {
         if (busy || pending is not null) return;
-        var room = select ?? RoomId;
-        var result = (await main.Archive.LocalRooms(await main.Api!.Get<ChatRoom[]>("api/chats"))).Select(r => r with { SelfId = main.Api!.Session!.User!.Id, Muted = main.MutedRooms.Contains(r.Id) }).ToArray();
-        suppressSelection = true; Rooms.ItemsSource = result; Rooms.SelectedItem = result.FirstOrDefault(r => r.Id == room) ?? result.FirstOrDefault(); suppressSelection = false;
+        var result = Order((await main.Archive.LocalRooms(await main.Api!.Get<ChatRoom[]>("api/chats"))).Select(r => r with { SelfId = main.Api!.Session!.User!.Id, Muted = main.MutedRooms.Contains(r.Id), Pinned = main.PinnedRooms.Contains(r.Id) }));
+        suppressSelection = true; Rooms.ItemsSource = result; Rooms.SelectedItem = single ? result.FirstOrDefault(r => r.Id == only) : null; suppressSelection = false;
+        // A room window whose room is gone (left, or removed from the list) closes.
+        if (single && only is not null && Rooms.SelectedItem is null) { Close(); return; }
         UpdateHead();
-        if (RoomId != room || select is not null) SelectRoom(this, null!);
+        if (single && select is not null) SelectRoom(this, null!);
     }
     void UpdateHead()
     {
         var hasRooms = Rooms.Items.Count > 0;
-        ChatPane.Visibility = hasRooms ? Visibility.Visible : Visibility.Collapsed; EmptyHost.Visibility = hasRooms ? Visibility.Collapsed : Visibility.Visible;
+        if (single) ChatPane.Visibility = Visibility.Visible; EmptyHost.Visibility = hasRooms || single ? Visibility.Collapsed : Visibility.Visible;
         if (!hasRooms && EmptyHost.Content is null) { var start = new Button { Content = "새 대화방" }; start.SetResourceReference(StyleProperty, "PrimaryButton"); start.Click += NewRoom; EmptyHost.Content = AdminUi.Empty("아직 대화방이 없습니다", "동료를 골라 대화를 시작하세요.", start); }
         if (Rooms.SelectedItem is not ChatRoom room) return;
-        RoomTitle.Text = room.Display; MembersLabel.Text = room.Participants;
+        RoomTitle.Text = room.Display; MembersLabel.Text = room.Participants; Title = "교무톡 · " + room.Display;
         BellIcon.Data = (Geometry)FindResource(room.Muted ? "BellOff" : "BellOn"); BellButton.ToolTip = room.Muted ? "이 방 알림 켜기" : "이 방 알림 끄기";
         System.Windows.Automation.AutomationProperties.SetName(BellButton, (string)BellButton.ToolTip);
     }
@@ -67,7 +86,7 @@ public partial class ChatWindow : Window
     {
         menuRoom = (ItemsControl.ContainerFromElement(Rooms, (DependencyObject)e.OriginalSource) as ListBoxItem)?.DataContext as ChatRoom;
         if (menuRoom is null) { e.Handled = true; return; }
-        MuteItem.Header = menuRoom.Muted ? "이 방 알림 켜기" : "이 방 알림 끄기"; MuteGlyph.Data = (Geometry)FindResource(menuRoom.Muted ? "BellOn" : "BellOff"); LeaveItem.Header = menuRoom.Direct ? "목록에서 지우기" : "대화방 나가기";
+        MuteItem.Header = menuRoom.Muted ? "이 방 알림 켜기" : "이 방 알림 끄기"; MuteGlyph.Data = (Geometry)FindResource(menuRoom.Muted ? "BellOn" : "BellOff"); LeaveItem.Header = menuRoom.Direct ? "목록에서 지우기" : "대화방 나가기"; PinItem.Header = menuRoom.Pinned ? "고정 해제" : "위에 고정";
     }
     async void RenameRoom(object sender, RoutedEventArgs e)
     {
@@ -86,6 +105,12 @@ public partial class ChatWindow : Window
         if (dialog.ShowDialog() != true) return;
         await Run(async () => { await main.Api!.Send<JsonElement>(HttpMethod.Post, $"api/chats/{room.Id}/name", new { name = box.Text }); await ReloadRooms(); });
     }
+    async void PinRoom(object sender, RoutedEventArgs e) { if (menuRoom is { } room) await Run(() => SetPinned(room.Id, !room.Pinned)); }
+    public async Task SetPinned(string room, bool pinned)
+    {
+        main.PinnedRooms.Remove(room); if (pinned) main.PinnedRooms.Insert(0, room);
+        main.SavePreferences(); await ReloadRooms();
+    }
     async void MuteRoom(object sender, RoutedEventArgs e) { if (menuRoom is { } room) await Run(() => SetMuted(room)); }
     async void ToggleMute(object sender, RoutedEventArgs e) { if (Rooms.SelectedItem is ChatRoom room) await Run(() => SetMuted(room)); }
     async Task SetMuted(ChatRoom room)
@@ -98,12 +123,15 @@ public partial class ChatWindow : Window
         if (menuRoom is not { } room) return;
         var warning = room.Direct ? $"{room.Display} 대화를 내 목록에서 지울까요?\n상대방의 대화는 그대로이고, 상대방이 새 메시지를 보내면 다시 나타납니다." : $"{room.Display} 대화방에서 나갈까요?\n나간 뒤에는 이 대화방을 다시 볼 수 없습니다.";
         if (Notice.Show(this, warning, room.Direct ? "목록에서 지우기" : "대화방 나가기", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-        await Run(async () => { await main.Api!.Send<JsonElement>(HttpMethod.Post, $"api/chats/{room.Id}/leave"); if (!room.Direct) main.Archive.DropRoom(room.Id); main.MutedRooms.Remove(room.Id); main.SavePreferences(); await ReloadRooms(); });
+        await Run(async () => { await main.Api!.Send<JsonElement>(HttpMethod.Post, $"api/chats/{room.Id}/leave"); if (!room.Direct) main.Archive.DropRoom(room.Id); main.MutedRooms.Remove(room.Id); main.PinnedRooms.Remove(room.Id); main.SavePreferences(); await ReloadRooms(); main.RefreshChatWindows(); });
     }
     async void SelectRoom(object sender, SelectionChangedEventArgs e)
     {
-        if (RoomId is null || suppressSelection) return;
-        var room = (ChatRoom)Rooms.SelectedItem; selectionVersion++; shown = 100; DiscardFiles(); pending = null;
+        if (suppressSelection) return;
+        // In the list a click opens the room in its own window and leaves nothing selected, so the same room opens again.
+        if (!single) { if (Rooms.SelectedItem is ChatRoom chosen) { suppressSelection = true; Rooms.SelectedItem = null; suppressSelection = false; main.OpenChatRoom(chosen.Id); } return; }
+        if (RoomId is null || Rooms.SelectedItem is not ChatRoom) return;
+        var room = (ChatRoom)Rooms.SelectedItem; selectionVersion++; shown = 100; DiscardFiles(); pending = null; lines.Clear(); readUpTo = 0;
         UpdateHead(); BodyBox.Clear(); Feedback.Text = "";
         try
         {
@@ -125,9 +153,49 @@ public partial class ChatWindow : Window
         await main.Archive.KeepRoom(room);
         if (room != RoomId || version != selectionVersion) return;
         var all = main.Archive.ChatEntries(room); if (older) shown += 100;
-        MessagesList.ItemsSource = all.TakeLast(shown).ToArray(); OlderButton.Visibility = all.Length > shown ? Visibility.Visible : Visibility.Collapsed;
+        var tail = all.TakeLast(shown).ToArray();
+        // Only what is new is added; the rest stays drawn. Earlier lines (더 보기) or another room draw the list again.
+        if (!older && lines.Count > 0 && tail.Any(e => e.Sequence == lines[^1].Sequence)) { foreach (var entry in tail.Where(e => e.Sequence > lines[^1].Sequence)) lines.Add(entry); }
+        else { lines.Clear(); foreach (var entry in tail) lines.Add(entry); }
+        OlderButton.Visibility = all.Length > shown ? Visibility.Visible : Visibility.Collapsed;
         LocalNote.Visibility = all.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (!older) { MessagesScroll.ScrollToBottom(); if (all.Length > 0 && IsActive) await main.Api.Send<JsonElement>(HttpMethod.Post, $"api/chats/{room}/read", new { sequence = all[^1].Sequence }); }
+        if (!older) { MessagesScroll.ScrollToBottom(); if (all.Length > 0 && IsActive) await MarkRead(room, all[^1].Sequence); }
+    }
+    async Task MarkRead(string room, long sequence)
+    {
+        if (main.Api is null || sequence <= Math.Max(readUpTo, ((ChatRoom?)Rooms.SelectedItem)?.LastRead ?? 0)) return;
+        await main.Api.Send<JsonElement>(HttpMethod.Post, $"api/chats/{room}/read", new { sequence }); readUpTo = sequence; main.ChatRead(room);
+    }
+    // A line pushed by the server: the room window adds it (and, while looked at, marks it read a second later, once for a
+    // burst); the list moves the room up with its newest words and count, without asking the server.
+    public void Arrived(string room, ChatEntry[] entries)
+    {
+        if (single)
+        {
+            if (room != only || pending is not null && busy) { if (room == only) _ = Run(() => LoadMessages(false)); return; }
+            var last = lines.Count > 0 ? lines[^1].Sequence : 0;
+            var near = MessagesScroll.VerticalOffset >= MessagesScroll.ScrollableHeight - 40;
+            foreach (var entry in entries.Where(e => e.Sequence > last)) lines.Add(entry);
+            LocalNote.Visibility = lines.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (near || entries.Any(e => e.Mine)) MessagesScroll.ScrollToBottom();
+            if (IsActive)
+            {
+                readTimer ??= new System.Windows.Threading.DispatcherTimer(TimeSpan.FromSeconds(1), System.Windows.Threading.DispatcherPriority.Background, async (_, _) => { readTimer!.Stop(); if (only is { } here && lines.Count > 0) await Run(() => MarkRead(here, lines[^1].Sequence)); }, Dispatcher);
+                if (!readTimer.IsEnabled) readTimer.Start();
+            }
+            return;
+        }
+        if (Rooms.ItemsSource is not ChatRoom[] list || list.All(r => r.Id != room)) { _ = Run(() => ReloadRooms()); return; }
+        var newest = entries[^1]; var me = main.Api?.Session?.User?.Id; var others = main.Reading(room) ? 0 : entries.Count(e => e.SenderId != me);
+        var changed = list.Select(r => r.Id != room ? r : r with { Preview = SchoolMessenger.Shared.MessageText.Excerpt(newest.Body, 80), LastAt = Math.Max(r.LastAt, newest.CreatedAt), Unread = r.Unread + others }).OrderByDescending(r => r.LastAt);
+        suppressSelection = true; Rooms.ItemsSource = Order(changed); Rooms.SelectedItem = null; suppressSelection = false; UpdateHead();
+    }
+    internal bool Shows(string words) => lines.Any(e => e.Body.Contains(words));
+    // Read in a room window: the list clears that room's number without asking the server.
+    public void ReadElsewhere(string room)
+    {
+        if (single || Rooms.ItemsSource is not ChatRoom[] list || list.All(r => r.Id != room || r.Unread == 0)) return;
+        suppressSelection = true; Rooms.ItemsSource = list.Select(r => r.Id == room ? r with { Unread = 0 } : r).ToArray(); Rooms.SelectedItem = null; suppressSelection = false;
     }
     async void Older(object sender, RoutedEventArgs e) => await Run(() => LoadMessages(true));
     async void Attach(object sender, RoutedEventArgs e)
@@ -181,32 +249,52 @@ public partial class ChatWindow : Window
     // be typed after Enter until the box was clicked again.
     void Freeze(bool frozen) { BodyBox.IsReadOnly = frozen; AttachButton.IsEnabled = FilesList.IsEnabled = Rooms.IsEnabled = !frozen; }
     async void SendClick(object sender, RoutedEventArgs e) => await Run(SendMessage);
+    // Words without files leave the box at once, so the next line can be typed while this one goes out; the line shows when
+    // the server hands it back (ChatEntry). A line pressed while another is going out follows it. Files still wait for the upload.
     public async Task SendMessage()
     {
         var room = RoomId;
-        if (room is null || busy || main.Api is not { } api || (pending is null && string.IsNullOrWhiteSpace(BodyBox.Text) && files.Count == 0)) return;
-        busy = true; Freeze(true); SendButton.IsEnabled = false;
+        if (room is null || main.Api is not { } api) return;
+        if (busy) { if (!string.IsNullOrWhiteSpace(BodyBox.Text)) sendAgain = true; return; }
+        if (pending is null && string.IsNullOrWhiteSpace(BodyBox.Text) && files.Count == 0) return;
+        busy = true; SendButton.IsEnabled = false; var withFiles = files.Count > 0; string? typed = null;
+        if (withFiles) Freeze(true);
         try
         {
             if (pending is null)
             {
-                await api.RefreshAttachmentLimit();
-                var ready=await api.StagedAttachments(files.Select(f=>f.Uploaded).OfType<Attachment>().Select(f=>f.Id).ToArray());
-                foreach(var file in files)if(file.Uploaded is { } existing&&!ready.Contains(existing.Id))file.Uploaded=null;
-                if(files.Sum(f=>f.Uploaded?.Size??f.KnownSize)>api.AttachmentLimit)throw new IOException($"첨부 합계는 {AttachmentLimits.Label(api.AttachmentLimit)}까지입니다.");
-                foreach (var file in files) file.Uploaded ??= await api.Upload(file.Path);
+                if (withFiles)
+                {
+                    await api.RefreshAttachmentLimit();
+                    var ready=await api.StagedAttachments(files.Select(f=>f.Uploaded).OfType<Attachment>().Select(f=>f.Id).ToArray());
+                    foreach(var file in files)if(file.Uploaded is { } existing&&!ready.Contains(existing.Id))file.Uploaded=null;
+                    if(files.Sum(f=>f.Uploaded?.Size??f.KnownSize)>api.AttachmentLimit)throw new IOException($"첨부 합계는 {AttachmentLimits.Label(api.AttachmentLimit)}까지입니다.");
+                    foreach (var file in files) file.Uploaded ??= await api.Upload(file.Path);
+                }
                 pending = new ChatPending(api.Address.ToString(), room, Guid.NewGuid().ToString(), BodyBox.Text, files.Select(f => f.Uploaded!.Id).ToArray());
                 File.WriteAllText(DraftPath(room), JsonSerializer.Serialize(pending));
+                typed = BodyBox.Text; BodyBox.Clear(); files.Clear(); if (withFiles) Freeze(false);
             }
             await api.Send<JsonElement>(HttpMethod.Post, $"api/chats/{room}/messages", pending);
-            File.Delete(DraftPath(room)); pending = null; BodyBox.Clear(); files.Clear(); Feedback.Text = "";
-            await LoadMessages(false);
+            File.Delete(DraftPath(room)); pending = null; Feedback.Text = "";
+            // Without the realtime connection nothing comes back on its own.
+            if (!main.Live) await LoadMessages(false);
         }
-        catch(ApiRequestException e)when((int)e.StatusCode is 400 or 401 or 403 or 404 or 413 or 415 or 422){pending=null;File.Delete(DraftPath(room));throw;}
-        catch { Feedback.Text = pending is null ? "첨부 업로드 실패. 다시 시도하세요." : "전송 결과 미확인. 보내기를 눌러 재시도하세요."; throw; }
-        finally { busy = false; Freeze(pending is not null); SendButton.IsEnabled = true; if (IsActive) BodyBox.Focus(); }
+        catch(ApiRequestException e)when((int)e.StatusCode is 400 or 401 or 403 or 404 or 413 or 415 or 422){var refused=pending;pending=null;File.Delete(DraftPath(room));if(refused is not null&&BodyBox.Text.Length==0)BodyBox.Text=refused.Body;sendAgain=false;throw;}
+        catch
+        {
+            // The line that did not go out comes back into the box (unless something new is being typed) to send again.
+            if (pending is not null && BodyBox.Text.Length == 0) { BodyBox.Text = pending.Body; Freeze(true); }
+            Feedback.Text = pending is null ? "첨부 업로드 실패. 다시 시도하세요." : "전송 결과 미확인. 보내기를 누르면 보내지 못한 대화부터 다시 보냅니다."; sendAgain = false; throw;
+        }
+        finally
+        {
+            busy = false; SendButton.IsEnabled = true; if (pending is null) Freeze(false); if (IsActive) BodyBox.Focus();
+            if (sendAgain && pending is null) { sendAgain = false; _ = Run(SendMessage); }
+        }
     }
     async void MessageKey(object sender, KeyEventArgs e) { if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0) { e.Handled = true; await Run(SendMessage); } }
+    void ShowFolder(object sender, RoutedEventArgs e) => Downloads.ShowFile(((FrameworkElement)sender).Tag as Attachment);
     async void Download(object sender, RoutedEventArgs e)
     {
         var button = (Button)sender;

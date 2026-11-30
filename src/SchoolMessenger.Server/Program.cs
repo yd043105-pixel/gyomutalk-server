@@ -80,13 +80,17 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     {
         var user = c.HttpContext.RequestServices.GetRequiredService<Store>().GetUser(c.Principal!.FindFirstValue(ClaimTypes.NameIdentifier)!);
         using var sessionDb=c.HttpContext.RequestServices.GetRequiredService<Store>().Open();
-        // A saved sign-in from one computer stops working while the account is connected from another.
-        var elsewhere = user is not null && c.HttpContext.RequestServices.GetRequiredService<Presence>().Elsewhere(user.Id,
-            Presence.Computer(c.HttpContext, c.HttpContext.RequestServices.GetRequiredService<IHostEnvironment>().IsDevelopment()));
-        if (elsewhere || user is not { Active: true } || user.SessionVersion.ToString() != c.Principal!.FindFirstValue("version") || !DeviceSessions.Valid(sessionDb,user.Id,c.Principal!.FindFirstValue("version"),c.Principal!.FindFirstValue("sid")))
+        // A sign-in on another computer ends this one in DeviceSessions (TakeOver), so the address a request comes from is not
+        // compared here: a PC whose address changed after sleep stays signed in.
+        var ended = user is not { Active: true } ? "inactive" : user.SessionVersion.ToString() != c.Principal!.FindFirstValue("version") ? "changed"
+            : DeviceSessions.Ended(sessionDb,user.Id,c.Principal!.FindFirstValue("version"),c.Principal!.FindFirstValue("sid"));
+        if (ended is not null)
         {
+            // The program says why it was signed out instead of a bare "로그인 만료".
+            // The cookie is not cleared: it is dead on the server anyway, and every later request (the realtime connection
+            // often comes first) can then still say why.
+            c.HttpContext.Response.Headers["X-Session-Ended"] = ended;
             c.RejectPrincipal();
-            await c.HttpContext.SignOutAsync();
         }
     };
 });
@@ -257,7 +261,7 @@ app.MapGet("/api/session", (HttpContext c, IAntiforgery antiforgery) => Results.
 }));
 // One wording for every failure, so the answer never tells whether an account exists or is locked.
 const string LoginFailed = "이름 또는 비밀번호가 맞지 않습니다. 5회 이상 틀리면 15분간 잠깁니다. 비밀번호를 모르면 담당자에게 문의하세요.";
-app.MapPost("/api/login", async Task<IResult> (Login request, HttpContext c, Presence presence) =>
+app.MapPost("/api/login", async Task<IResult> (Login request, HttpContext c, Presence presence, IHubContext<MessageHub> hub) =>
 {
     if (request.Username is not {Length:>=1 and <=50} || request.Password is null || request.Password.Length > 128) return Error(LoginFailed, 401);
     var user = store.FindUser(request.Username.Trim());
@@ -284,9 +288,9 @@ app.MapPost("/api/login", async Task<IResult> (Login request, HttpContext c, Pre
     }
     // Only someone with the right password learns the account is stopped, so wrong guesses still look the same and count.
     if (!user.Active) return Error("사용 중지된 계정입니다. 관리자에게 ‘다시 사용’을 요청하세요.", 403);
-    // One computer at a time: while this account is connected from another computer, a second sign-in is refused.
-    if (presence.Elsewhere(user.Id, Presence.Computer(c, app.Environment.IsDevelopment())))
-        return Error("다른 컴퓨터에서 로그인 중입니다. 그 컴퓨터에서 로그아웃하거나 교무톡을 끈 뒤 다시 로그인하세요.", 409);
+    // One computer at a time, the newest winning: a teacher who moved to another PC signs in there, and the PC left behind
+    // is told it was signed out because of it (below, once the sign-in is made).
+    var computer = Presence.Computer(c, app.Environment.IsDevelopment());
     // The shared first password must never open a session from outside, so first-time setup stays inside the school.
     if (verified == PasswordVerificationResult.SuccessRehashNeeded)
         store.Execute("UPDATE Users SET PasswordHash=$hash WHERE Id=$id AND PasswordHash=$old", ("$hash", hasher.HashPassword(user, request.Password)), ("$id", user.Id), ("$old", user.PasswordHash));
@@ -295,7 +299,8 @@ app.MapPost("/api/login", async Task<IResult> (Login request, HttpContext c, Pre
     if (user.IsAdmin) claims.Add(new(ClaimTypes.Role, "Admin"));
     var initial=initialProfile is{NeedsActivation:true}or{SharedPassword:true};
     var expires=DateTimeOffset.UtcNow.Add(initial?TimeSpan.FromMinutes(15):request.RememberLogin?TimeSpan.FromDays(30):TimeSpan.FromHours(8));
-    using(var sessionDb=store.Open()) claims.Add(new("sid",DeviceSessions.Create(sessionDb,user.Id,user.SessionVersion.ToString(),expires)));
+    using(var sessionDb=store.Open()){claims.Add(new("sid",DeviceSessions.Create(sessionDb,user.Id,user.SessionVersion.ToString(),expires,computer)));DeviceSessions.TakeOver(sessionDb,user.Id,computer);}
+    await presence.SignOutElsewhere(hub,user.Id,computer);
     await c.SignInAsync(new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)),
         new AuthenticationProperties { IsPersistent = request.RememberLogin && !initial, ExpiresUtc = expires });
     return Results.Ok(PublicUser(user));
@@ -315,7 +320,7 @@ app.MapPost("/api/local-admin", async Task<IResult> (HttpContext c) =>
     if (root is null || !root.Active) return Error("서버 관리 계정을 찾지 못했습니다.", 404);
     var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, root.Id), new(ClaimTypes.Name, root.Name), new("version", root.SessionVersion.ToString()), new(ClaimTypes.Role, "Admin") };
     var expires = DateTimeOffset.UtcNow.AddHours(8);
-    using (var sessionDb = store.Open()) claims.Add(new("sid", DeviceSessions.Create(sessionDb, root.Id, root.SessionVersion.ToString(), expires)));
+    using (var sessionDb = store.Open()) claims.Add(new("sid", DeviceSessions.Create(sessionDb, root.Id, root.SessionVersion.ToString(), expires, "local")));
     await c.SignInAsync(new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)), new AuthenticationProperties { IsPersistent = false, ExpiresUtc = expires });
     return Results.Ok(PublicUser(root));
 }).RequireRateLimiting("login");
@@ -366,6 +371,9 @@ app.MapPost("/api/password", async Task<IResult> (PasswordChange request, HttpCo
     return Results.Ok();
 }).RequireAuthorization().RequireRateLimiting("credentials");
 var api = app.MapGroup("/api").RequireAuthorization();
+// A test server only: the school clock is moved so the checks can see a lesson that has started (never mapped on a school server).
+if (app.Environment.IsDevelopment())
+    api.MapPost("/dev/clock", (DevClock request) => { TimetableData.ClockOverride = request.At is { } at ? DateTimeOffset.FromUnixTimeMilliseconds(at) : null; return Results.Ok(); }).RequireAuthorization("Admin");
 // The server account sees itself when it is signed in on the server PC (the screen checks run that way); nobody else sees it.
 api.MapGet("/users", (Presence presence, HttpContext c) => store.Users().Concat(store.IsServerAccount(UserId(c)) && store.GetUser(UserId(c)) is { } self ? [self] : []).Where(u => u.Active).Select(u => new
 {
@@ -580,6 +588,18 @@ IResult SendStoredMessage(SendMessage request, HttpContext c, IHubContext<Messag
         if(!recipients.Contains(sender.Id))MessageDelivery.Enqueue(connection,transaction,"sent:"+id+":"+sender.Id,sender.Id,"SentMessage",id,now);
         transaction.Commit();
     }
+    if (roomId is not null)
+    {
+        // The talk itself goes straight to the room's members, so their programs add one line instead of fetching the room
+        // again. ChatChanged (queued above) still follows, for older programs and for a computer that was not connected.
+        var entry = store.Query("SELECT ce.Sequence,m.CreatedAt,m.Body FROM ChatEntries ce JOIN Messages m ON m.Id=ce.MessageId WHERE ce.MessageId=$id",
+            r => new { sequence = r.GetInt64(0), createdAt = r.GetInt64(1), body = r.GetString(2) }, ("$id", id)).FirstOrDefault();
+        if (entry is not null)
+        {
+            var attachments = store.Query("SELECT Id,Name,Size,ExpiresAt,DeletedAt FROM Attachments WHERE MessageId=$message", a => new { id = a.GetString(0), name = a.GetString(1), size = a.GetInt64(2), expiresAt = a.GetInt64(3), expired = a.GetInt64(3) <= Maintenance.Now || !a.IsDBNull(4) }, ("$message", id));
+            _ = hub.Clients.Groups(recipients).SendAsync("ChatEntry", roomId, new { entry.sequence, id, senderId = sender.Id, senderName = sender.Name, entry.body, entry.createdAt, attachments });
+        }
+    }
     return Results.Ok(new { id, duplicate = false });
 }
 api.MapGet("/messages", (HttpContext c, string? box, string? q, string? person, long? from, long? to, int? offset) =>
@@ -708,7 +728,7 @@ adminApi.MapGet("/roster-folders", roster.Read);
 adminApi.MapPut("/roster-folders", (RosterFolders request, HttpContext c) => roster.Save(request, UserId(c)));
 adminApi.MapPost("/users", IResult (CreateUser request,HttpContext c) =>
 {
-    if(request.IsAdmin&&!Root(c))return Error("관리자 권한 부여는 최고관리자만 할 수 있습니다.",403);
+    if(request.IsAdmin&&!Root(c))return Error("관리자 권한은 서버 PC의 관리자 프로그램에서 줍니다.",403);
     if (!ValidProfile(request.Username, request.Name, request.Department) || !ValidPassword(request.Password)) return Error("로그인 이름은 띄어쓰기 없이 2~50자(한글·영문·숫자·._-), 이름·부서는 1~50자, 비밀번호는 8~128자입니다.");
     if (store.FindUser(request.Username!) is not null) return Error("이미 사용 중인 로그인 이름입니다.", 409);
     var user = new User(Guid.NewGuid().ToString("N"), request.Username!, request.Name!.Trim(), request.Department!.Trim(), "", request.IsAdmin, request.CanBroadcast, true, 1, 0, 0);
@@ -720,16 +740,21 @@ adminApi.MapPatch("/users/{id}", IResult (string id, UpdateUser request, HttpCon
 {
     var user = store.GetUser(id);
     if (user is null) return Results.NotFound();
-    if(!Root(c)&&(user.IsAdmin||request.IsAdmin!=user.IsAdmin))return Error("관리자 계정 변경은 최고관리자만 할 수 있습니다.",403);
+    // A teacher administrator keeps the school's details up to date for everyone, administrators included; giving or taking
+    // administration, and stopping an administrator's account, stay with the administrator program on the server PC.
+    if(!Root(c)&&(request.IsAdmin!=user.IsAdmin||user.IsAdmin&&(request.Active!=user.Active||request.CanBroadcast!=user.CanBroadcast)))return Error("관리자 권한을 주거나 빼는 일과 관리자 계정을 멈추는 일은 서버 PC의 관리자 프로그램에서 합니다.",403);
     if(request.IsAdmin&&StaffAccounts.Get(store,id)?.SharedPassword==true)return Error("초기 비밀번호 상태인 계정에는 관리자 권한을 부여할 수 없습니다. 별도의 관리자 계정을 사용하세요.");
     if(store.Query("SELECT 1 FROM BackendRoot WHERE UserId=$id",r=>r.GetInt32(0),("$id",id)).Count==1&&(!request.Active||!request.IsAdmin))return Error("최고관리자 계정을 비활성화하거나 권한을 해제할 수 없습니다.",403);
     if(!string.IsNullOrEmpty(request.Password)&&StaffAccounts.Get(store,id) is not null)return Error("사전 등록된 교사는 계정 초기화로 비밀번호를 되돌리세요.");
     if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 50 || string.IsNullOrWhiteSpace(request.Department) || request.Department.Length > 50 ||
         (request.Position is not null&&!StaffAccounts.Position(request.Position))||!StaffAccounts.Homeroom(request.Homeroom?.Trim())||(!string.IsNullOrEmpty(request.Password) && !ValidPassword(request.Password))) return Error("이름·부서·직책·비밀번호와 담임 학반(예: 3-1) 형식을 확인하세요.");
     if (id == UserId(c) && (!request.Active || !request.IsAdmin)) return Error("자신의 관리자 권한을 해제하거나 계정을 비활성화할 수 없습니다.");
-    store.Execute("UPDATE Users SET Name=$name,Department=$department,Position=$position,Homeroom=$homeroom,Active=$active,IsAdmin=$admin,CanBroadcast=$broadcast,PasswordHash=$hash,SessionVersion=SessionVersion+1,FailedAttempts=0,LockedUntil=0 WHERE Id=$id",
+    // Only a change of access signs the person out (a new password, a stopped account, administration or 전체 메시지 changed).
+    // A name, department, position or homeroom does not: editing them, one's own row included, kept signing people out.
+    var access=!string.IsNullOrEmpty(request.Password)||request.Active!=user.Active||request.IsAdmin!=user.IsAdmin||request.CanBroadcast!=user.CanBroadcast;
+    store.Execute("UPDATE Users SET Name=$name,Department=$department,Position=$position,Homeroom=$homeroom,Active=$active,IsAdmin=$admin,CanBroadcast=$broadcast,PasswordHash=$hash,SessionVersion=SessionVersion+$bump,FailedAttempts=0,LockedUntil=0 WHERE Id=$id",
         ("$name", request.Name.Trim()), ("$department", request.Department.Trim()),("$position",(request.Position??user.Position).Trim()),("$homeroom",(request.Homeroom??user.Homeroom).Trim()), ("$active", request.Active), ("$admin", request.IsAdmin), ("$broadcast", request.CanBroadcast),
-        ("$hash", string.IsNullOrEmpty(request.Password) ? user.PasswordHash : hasher.HashPassword(user, request.Password)), ("$id", id));
+        ("$hash", string.IsNullOrEmpty(request.Password) ? user.PasswordHash : hasher.HashPassword(user, request.Password)), ("$bump", access ? 1 : 0), ("$id", id));
     if (request.Active != user.Active) store.Execute("INSERT INTO OfficeAudit(ActorId,Action,ResourceId,CreatedAt) VALUES($actor,$action,$id,$now)", ("$actor", UserId(c)), ("$action", request.Active ? "staff.resume" : "staff.stop"), ("$id", id), ("$now", Maintenance.Now));
     return Results.Ok();
 });
@@ -741,7 +766,7 @@ adminApi.MapPost("/users/{id}/delete", IResult (string id, HttpContext c) =>
     var user = store.GetUser(id);
     if (user is null || store.Query("SELECT Deleted FROM Users WHERE Id=$id", r => r.GetBoolean(0), ("$id", id))[0]) return Results.NotFound();
     if (id == UserId(c) || store.Query("SELECT 1 FROM BackendRoot WHERE UserId=$id", r => r.GetInt32(0), ("$id", id)).Count == 1) return Error("이 계정은 삭제할 수 없습니다.", 403);
-    if (user.IsAdmin && !Root(c)) return Error("관리자 계정은 최고관리자만 삭제할 수 있습니다.", 403);
+    if (user.IsAdmin && !Root(c)) return Error("관리자 계정은 서버 PC의 관리자 프로그램에서 삭제합니다.", 403);
     if (user.Active) return Error("먼저 ‘사용 중지’한 계정만 삭제할 수 있습니다.");
     using var db = store.Open();
     using var tx = db.BeginTransaction();
@@ -790,3 +815,4 @@ record PasswordChange(string? CurrentPassword, string? NewPassword);
 record SendMessage(string? ClientId, string? Title, string? Body, string[]? RecipientIds, string[]? AttachmentIds, bool All, string? Department, long? SubmissionDeadline = null,long? ScheduledAt=null,[property: System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] MessageFormat? Format=null);
 record CreateUser(string? Username, string? Name, string? Department, string? Password, bool IsAdmin, bool CanBroadcast);
 record UpdateUser(string? Name, string? Department, string? Password, bool IsAdmin, bool CanBroadcast, bool Active,string? Position=null,string? Homeroom=null);
+record DevClock(long? At);

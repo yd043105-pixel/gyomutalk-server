@@ -67,11 +67,16 @@ export async function featureChecks({ Client, admin, bob, carol, password, check
   check('private and group chat membership enforced even for administrators');
   const file = await admin.upload('채팅자료.txt', '채팅 첨부 검증');
   const send = { clientId: randomUUID(), body: '안녕하세요. 채팅 자료입니다.', attachmentIds: [file.id] };
+  const listening = await new RemoteChannel(bob, '/hub').connect();
   const posted = await admin.request(`/api/chats/${room.id}/messages`, 'POST', send);
+  // The line itself reaches the room's members over the realtime connection, so their programs need not fetch the room.
+  const [pushedRoom, pushed] = await listening.event('ChatEntry'); await listening.close();
+  assert.equal(pushedRoom, room.id); assert.equal(pushed.id, posted.id); assert.equal(pushed.body, send.body); assert.equal(pushed.attachments[0].id, file.id); assert.equal(pushed.senderName, admin.user.name);
   assert.equal((await admin.request(`/api/chats/${room.id}/messages`, 'POST', send)).id, posted.id);
   await admin.request(`/api/chats/${room.id}/messages`, 'POST', { ...send, body: 'changed' }, 409);
   const messages = await bob.request(`/api/chats/${room.id}/messages`);
   assert.equal(messages.length, 1); assert.equal(messages[0].attachments[0].id, file.id);
+  assert.equal(pushed.sequence, messages[0].sequence); check('a chat line is pushed with its words, sender, files and number to the room members');
   assert.equal(await bob.request('/api/attachments/' + file.id + '/download'), '채팅 첨부 검증');
   await carol.request('/api/attachments/' + file.id + '/download', 'GET', undefined, 404);
   assert.ok(!(await bob.request('/api/messages')).some(m => m.id === posted.id));

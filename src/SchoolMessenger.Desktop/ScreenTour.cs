@@ -129,6 +129,9 @@ sealed class ScreenTour(string folder)
             if(e.ContextMenu is not null&&(e is not ButtonBase||e.ContextMenu.Items.OfType<MenuItem>().Any(i=>Equals(i.Header,"다른 이름으로 저장…")))&&menus.Add(Place(e)))yield return (e,"menu");
         }
     }
+    // Which control goes next: tabs at the top wait like going back (pressed first, they left the booking month before a day was opened),
+    // and a drop-down list opens before the buttons beside it (교시로 / 야간 hid the 교시 lists before they were ever opened).
+    (int,int,int) Order(FrameworkElement e,string kind,string label)=>(Late.IsMatch(label)||e.Style is{} style&&ReferenceEquals(style,e.TryFindResource("TabButton"))?0:1,kind=="combo"?1:0,born[e]);
     static void Press(FrameworkElement e,string kind)=>e.Dispatcher.BeginInvoke(()=>
     {
         MouseButtonEventArgs Mouse(RoutedEvent routed)=>new(System.Windows.Input.Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left){RoutedEvent=routed};
@@ -182,7 +185,7 @@ sealed class ScreenTour(string folder)
                 var label=(kind=="menu"?"오른쪽 메뉴 · ":"")+Label(element);var key=page+"|"+kind+"|"+label;
                 if(pressed.Contains(key)||touched.Contains(element)||Skip.IsMatch(label)||(depth==0||Deep)&&Only?.IsMatch(label)==false)continue;
                 born.TryAdd(element,clock);
-                if(next is null||(Late.IsMatch(label)?0:1,born[element]).CompareTo((Late.IsMatch(next.Value.Label)?0:1,born[next.Value.Element]))>0)next=(element,kind,label,key);
+                if(next is null||Order(element,kind,label).CompareTo(Order(next.Value.Element,next.Value.Kind,next.Value.Label))>0)next=(element,kind,label,key);
             }
             if(next is not{} press){if(idle++<8){await Task.Delay(500);continue;}break;}
             idle=0;pressed.Add(press.Key);touched.Add(press.Element);clock++;

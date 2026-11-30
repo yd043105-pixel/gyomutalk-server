@@ -54,7 +54,9 @@ try{
  const inside=new DatabaseSync(path.join(data,'school.db'),{readOnly:true});
  const stored=inside.prepare('SELECT Title,Body FROM Messages WHERE Id=?').get(id);inside.close();assert.equal(stored.Title,'');assert.equal(stored.Body,'');
  check('title and body leave the server once the sender and every recipient saved it, keeping the receipts');
- for(const who of [recipient,sender])await who.request('messages/'+marked+'/stored','POST');
+ // Many copies at once: one request (a PC catching up); a malformed list is refused.
+ assert.equal((await recipient.request('messages/stored','POST',{ids:[marked,marked]})).stored,1);await recipient.request('messages/stored','POST',{ids:['../x']},400);
+ await sender.request('messages/'+marked+'/stored','POST');
  await sender.request('admin/maintenance','POST');
  const raw=readFileSync(path.join(data,'school.db')).toString('latin1');assert.ok(!raw.includes('SECRET-MAIL-BODY'));
  check('the dropped text cannot be recovered from the database file');

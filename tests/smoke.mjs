@@ -58,6 +58,7 @@ class Client {
     else if (body !== undefined) { headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(body); }
     const response = await fetch(address + route, options);
     this.lastSetCookies = response.headers.getSetCookie();
+    this.lastHeaders = response.headers;
     for (const cookie of response.headers.getSetCookie()) { const pair = cookie.split(';')[0], index = pair.indexOf('='); this.cookies.set(pair.slice(0, index), pair.slice(index + 1)); }
     const text = await response.text();
     assert.equal(response.status, expected, `${method} ${route}: ${response.status} ${text}`);
@@ -200,26 +201,34 @@ try {
     const head = new Client();
     await admin.request('/api/admin/users', 'POST', { username: 'head', name: '가상부장', department: '교무부', password, isAdmin: true, canBroadcast: true });
     await head.login('head');
+    // Editing details signs nobody out: the teacher administrator's own row, then a teacher's homeroom alone. Administration itself stays on the server PC.
+    await head.request('/api/admin/users/' + head.user.id, 'PATCH', { name: '가상부장', department: '교무기획부', homeroom: '3-1', password: '', isAdmin: true, canBroadcast: true, active: true });
+    await head.request('/api/users');
+    await head.request('/api/admin/users/' + bob.user.id, 'PATCH', { name: bob.user.name, department: bob.user.department, homeroom: '2-4', password: '', isAdmin: false, canBroadcast: false, active: true });
+    assert.equal((await head.request('/api/admin/users')).find(u => u.id === bob.user.id).homeroom, '2-4');
+    await bob.request('/api/users');
+    await head.request('/api/admin/users/' + bob.user.id, 'PATCH', { name: bob.user.name, department: bob.user.department, password: '', isAdmin: true, canBroadcast: false, active: true }, 403);
+    check('a teacher administrator edits details, their own included, without signing anyone out; administration is given on the server PC');
     await featureChecks({ Client, admin: head, bob, carol: alice, password, check, stop, start, ready });
     if (process.argv.includes('--ui')) {
     const sampleDeadline=Date.now()+7*86400000;
-    const sample=await admin.request('/api/messages','POST',{clientId:randomUUID(),title:'부서별 운영 계획 자료 제출',body:'부서별 운영 계획 자료를 제출해 주세요.',recipientIds:[alice.user.id,bob.user.id],attachmentIds:[],all:false,submissionDeadline:sampleDeadline});
+    const sample=await head.request('/api/messages','POST',{clientId:randomUUID(),title:'부서별 운영 계획 자료 제출',body:'부서별 운영 계획 자료를 제출해 주세요.',recipientIds:[alice.user.id,bob.user.id],attachmentIds:[],all:false,submissionDeadline:sampleDeadline});
     const sampleSender=new Client();await sampleSender.login('bob');const sampleFile=await sampleSender.upload('학년부_운영계획.txt','가상 시운행 제출 자료입니다.');
     await sampleSender.request('/api/submission-requests/'+sample.id+'/submit','POST',{clientId:randomUUID(),attachmentIds:[sampleFile.id]});
     const sampleDb=new DatabaseSync(path.join(data,'school.db'));sampleDb.prepare('UPDATE Attachments SET ExpiresAt=? WHERE Id=?').run(sampleDeadline,sampleFile.id);sampleDb.close();
     process.env.YY_SUBMISSION_PREVIEW_ID=sample.id;
-    await admin.request('/api/messages', 'POST', { clientId: randomUUID(), title: '교무회의 안내 · 자료 확인', body: '선생님들께 안내드립니다.\n\n내일 오후 3시, 본관 회의실에서 교무회의가 있습니다.\n부서별 전달 사항을 준비해 주세요.\n\n자료는 첨부파일 보관 기한 내에 저장해 주세요.', recipientIds: [admin.user.id], attachmentIds: [], all: false });
+    await head.request('/api/messages', 'POST', { clientId: randomUUID(), title: '교무회의 안내 · 자료 확인', body: '선생님들께 안내드립니다.\n\n내일 오후 3시, 본관 회의실에서 교무회의가 있습니다.\n부서별 전달 사항을 준비해 주세요.\n\n자료는 첨부파일 보관 기한 내에 저장해 주세요.', recipientIds: [head.user.id], attachmentIds: [], all: false });
     if (existsSync('artifacts/ui-error.txt')) unlinkSync('artifacts/ui-error.txt');
     const installedClient=process.env.YY_INSTALLED_CLIENT;
     const ui = spawn(installedClient ?? (packaged ? path.join(packageRoot, 'client/SchoolMessenger.exe') : dotnet), installedClient || packaged ? ['--verify-ui'] : [path.join(root, 'src/SchoolMessenger.Desktop/bin/Debug/net10.0-windows/SchoolMessenger.dll'), '--verify-ui'], {
-      cwd: root, windowsHide: true, env: { ...process.env, SCHOOL_UI_SERVER: address, SCHOOL_UI_USER: 'admin', SCHOOL_UI_PASSWORD: password, SCHOOL_UI_OUTPUT: path.join(root, 'artifacts/client-preview.png'), SCHOOL_UI_LOCALDIR: path.join(data, 'client'), SCHOOL_UI_SKIP_INPUT: skipNativeInput ? '1' : '0' }
+      cwd: root, windowsHide: true, env: { ...process.env, SCHOOL_UI_SERVER: address, SCHOOL_UI_USER: 'head', SCHOOL_UI_PASSWORD: password, SCHOOL_UI_OUTPUT: path.join(root, 'artifacts/client-preview.png'), SCHOOL_UI_LOCALDIR: path.join(data, 'client'), SCHOOL_UI_SKIP_INPUT: skipNativeInput ? '1' : '0' }
     });
     let uiDeadline;
     const code = await Promise.race([new Promise(resolve => ui.once('exit', resolve)), new Promise(resolve => { uiDeadline = setTimeout(() => { ui.kill(); resolve(-1); }, 90000); })]);
     clearTimeout(uiDeadline);
     assert.equal(code, 0, existsSync('artifacts/ui-error.txt') ? readFileSync('artifacts/ui-error.txt', 'utf8') : 'UI failed');
     // Native logout revokes every session of this account, including this test driver.
-    await admin.login('admin', false, password);
+    await admin.login('admin', false, password); await head.login('head', false, password);
     assert.ok(existsSync('artifacts/client-preview.png')); assert.ok(existsSync('artifacts/compose-preview.png'));
     check('native WPF login, mailbox, detail, compose send and screenshots');
     assert.ok((await admin.request('/api/admin/registrations')).some(r => r.username === '가입신청교사' && r.name === '가입신청교사'));
@@ -231,11 +240,11 @@ try {
     assert.ok(existsSync('artifacts/update-notice-preview.png') && existsSync('artifacts/update-offer-preview.png') && existsSync('artifacts/update-completed-preview.png'));
     check('native update popup confirms once, preserves deferred notice, handles older/newer versions and manual history');
     assert.ok(existsSync('artifacts/tasks-preview.png') && existsSync('artifacts/submissions-preview.png'));
-    assert.ok((await admin.request('/api/todos')).some(t => t.title === '학급 상담 기록 정리'));
-    assert.ok((await admin.request('/api/submission-requests')).some(r => r.title === '학급별 체험학습 인솔 명단 제출'));
+    assert.ok((await head.request('/api/todos')).some(t => t.title === '학급 상담 기록 정리'));
+    assert.ok((await head.request('/api/submission-requests')).some(r => r.title === '학급별 체험학습 인솔 명단 제출'));
     check('native WPF task registration and compose submission request with collector status screen');
     for (const name of ['chat-preview.png', 'survey-preview.png', 'survey-results-preview.png', 'remote-preview.png']) assert.ok(existsSync('artifacts/' + name));
-    assert.ok((await admin.request('/api/surveys')).some(s => s.title === '교무회의 시간 조사' && s.responseCount === 1));
+    assert.ok((await head.request('/api/surveys')).some(s => s.title === '교무회의 시간 조사' && s.responseCount === 1));
     assert.equal(JSON.parse(readFileSync('artifacts/native-input-check.json', 'utf8')).physicalInput, !skipNativeInput);
     check('native chat and survey UI, CSV safety, direct TLS screen and input packets, pin and size checks, permission revocation and direct connection termination');
     if (!skipNativeInput) check('actual Windows Korean keyboard input reaches the verification window and is blocked after permission removal');

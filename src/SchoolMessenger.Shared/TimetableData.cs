@@ -9,7 +9,10 @@ namespace SchoolMessenger.Shared;
 public sealed class TimetableData(Func<SqliteConnection> open)
 {
     public static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
-    public static string Today=>DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(9)).ToString("yyyy-MM-dd");
+    // The school's clock. Only a test server (Development) moves it, to check what happens once a lesson has started.
+    public static DateTimeOffset? ClockOverride;
+    public static DateTimeOffset KoreaNow=>(ClockOverride??DateTimeOffset.UtcNow).ToOffset(TimeSpan.FromHours(9));
+    public static string Today=>KoreaNow.ToString("yyyy-MM-dd");
     public void Initialize()=>Execute("""
         CREATE TABLE IF NOT EXISTS TimetableBatches(Revision INTEGER PRIMARY KEY AUTOINCREMENT,Id TEXT UNIQUE NOT NULL,Owner TEXT NOT NULL,
           ClientId TEXT NOT NULL,Payload TEXT NOT NULL,Delivered INTEGER NOT NULL DEFAULT 0,UNIQUE(Owner,ClientId));

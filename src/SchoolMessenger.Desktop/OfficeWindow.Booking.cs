@@ -31,7 +31,7 @@ public sealed partial class OfficeWindow
         column=lessonPanel;
         var grade=Put("학년 (3학년은 점심시간과 4교시가 다릅니다)",new ComboBox{ItemsSource=new[]{"1학년","2학년","3학년"},SelectedIndex=existing is{} old&&old.TryGetProperty("grade",out var g)?Math.Clamp(g.GetInt32()-1,0,2):0});
         column=null;
-        var first=new ComboBox{DisplayMemberPath="Label"};var lastPeriod=new ComboBox{DisplayMemberPath="Label"};
+        var first=new ComboBox{DisplayMemberPath="Name"};var lastPeriod=new ComboBox{DisplayMemberPath="Name"};
         var lessonPair=new Grid();lessonPair.ColumnDefinitions.Add(new ColumnDefinition());lessonPair.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(12)});lessonPair.ColumnDefinitions.Add(new ColumnDefinition());lessonPanel.Children.Add(lessonPair);
         var a=new StackPanel();var b=new StackPanel();Grid.SetColumn(b,2);lessonPair.Children.Add(a);lessonPair.Children.Add(b);column=a;Put("시작 교시",first);column=b;Put("마지막 교시",lastPeriod);column=null;
         var times=SchoolDay.NightTimes();var from=new ComboBox{ItemsSource=times[..^1]};var until=new ComboBox{ItemsSource=times[1..]};
@@ -57,7 +57,7 @@ public sealed partial class OfficeWindow
         void Summary()
         {
             var when=date.SelectedDate is{} selected?selected.ToString("M월 d일(ddd)",Korean):"날짜를 고르세요";
-            var time=night?$"{from.SelectedItem}–{until.SelectedItem}":first.SelectedItem is SchoolPeriod x&&lastPeriod.SelectedItem is SchoolPeriod y?(x.Number==y.Number?x.Name:x.Name+"~"+y.Name)+$" · {x.Start}–{y.End}":"";
+            var time=night?$"{from.SelectedItem}–{until.SelectedItem}":first.SelectedItem is SchoolPeriod x&&lastPeriod.SelectedItem is SchoolPeriod y?SchoolDay.PeriodText(Enumerable.Range(x.Number,Math.Max(1,y.Number-x.Number+1))):"";
             summary.Text=string.Join(" · ",new[]{when,time,(room.SelectedItem as Choice)?.Name??""}.Where(s=>s.Length>0));
         }
         byLesson.Click+=(_,_)=>Mode(false);byClock.Click+=(_,_)=>Mode(true);
