@@ -79,7 +79,27 @@ public sealed partial class OfficeWindow
             panelCard.Margin = new Thickness(0, wide ? 0 : 12, 0, 0);
         }
         ArrangeStaff();
-        content.SizeChanged += (_, _) => ArrangeStaff();
+        // The selected teacher's panel stays in view while the long list scrolls under it. A panel taller than the window
+        // scrolls inside itself, with its buttons kept at the bottom.
+        ScrollViewer? scroller = null;
+        void Stick()
+        {
+            if (scroller is null) return;
+            if (Grid.GetColumn(panelCard) != 2) { panelCard.RenderTransform = null; panelCard.ClearValue(MaxHeightProperty); return; }
+            panelCard.MaxHeight = Math.Max(260, scroller.ViewportHeight - 16);
+            var top = content.TranslatePoint(new Point(0, 0), scroller).Y;
+            var shift = Math.Clamp(8 - top, 0, Math.Max(0, content.ActualHeight - panelCard.ActualHeight));
+            panelCard.RenderTransform = shift > 0 ? new System.Windows.Media.TranslateTransform(0, shift) : null;
+        }
+        content.Loaded += (_, _) =>
+        {
+            DependencyObject? at = content;
+            while (at is not null && at is not ScrollViewer) at = System.Windows.Media.VisualTreeHelper.GetParent(at);
+            if (at is not ScrollViewer found || found == scroller) return;
+            scroller = found; scroller.ScrollChanged += (_, _) => Stick(); Stick();
+        };
+        content.SizeChanged += (_, _) => { ArrangeStaff(); Stick(); };
+        panelCard.SizeChanged += (_, _) => Stick();
         static Border Status(StaffRow s)=>s.Pending?AdminUi.Badge("첫 로그인 전","Warning"):s.Active?AdminUi.Badge("사용 중","Success"):AdminUi.Badge("중지","Neutral");
         void Rows()
         {
@@ -108,7 +128,7 @@ public sealed partial class OfficeWindow
         void Detail()
         {
             var s=staff.FirstOrDefault(x=>x.Id==selectedStaff);if(s is null){panel.Child=AdminUi.Label("교직원을 선택하세요.","Muted",14);return;}
-            var stack=new StackPanel();panel.Child=stack;
+            var stack=new StackPanel();var frame=new DockPanel();panel.Child=frame;
             var top=new DockPanel{Margin=new Thickness(0,0,0,18)};var state=Status(s);DockPanel.SetDock(state,Dock.Right);top.Children.Add(state);top.Children.Add(AdminUi.Avatar(s.Name,44));
             var who=new StackPanel{Margin=new Thickness(12,0,8,0),VerticalAlignment=VerticalAlignment.Center};who.Children.Add(AdminUi.Heading(s.Name));who.Children.Add(AdminUi.Label(string.Join(" · ",new[]{"로그인 이름 "+s.Username,s.Department,s.Position}.Where(v=>v.Trim().Length>0)),"Muted",11));top.Children.Add(who);stack.Children.Add(top);
             stack.Children.Add(AdminUi.Group("기본 정보"));
@@ -140,7 +160,8 @@ public sealed partial class OfficeWindow
             // Only a stopped account can be deleted, so a click on the wrong row cannot remove someone still at work.
             var remove=new Button{Content="계정 삭제",Margin=new Thickness(8,0,0,0),Visibility=s.Active?Visibility.Collapsed:Visibility.Visible,ToolTip="중지한 계정만 삭제할 수 있습니다. 되돌릴 수 없습니다."};remove.SetResourceReference(StyleProperty,"DangerButton");
             System.Windows.Automation.AutomationProperties.SetName(remove,s.Name+" 계정 삭제");DockPanel.SetDock(remove,Dock.Right);actions.Children.Add(remove);
-            actions.Children.Add(new Border());stack.Children.Add(actions);
+            actions.Children.Add(new Border());DockPanel.SetDock(actions,Dock.Bottom);frame.Children.Add(actions);
+            frame.Children.Add(new ScrollViewer{Content=stack,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Focusable=false});
             if(!s.Active){var hint=AdminUi.Label("중지된 계정입니다. 다시 쓰지 않을 계정이면 ‘계정 삭제’로 이름·로그인 정보를 지웁니다.","Muted",12);hint.TextWrapping=TextWrapping.Wrap;hint.Margin=new Thickness(0,8,0,0);stack.Children.Add(hint);}
             remove.Click+=async(_,_)=>await Run(async()=>
             {
@@ -258,5 +279,26 @@ public sealed partial class OfficeWindow
         if(pending.GetArrayLength()==0)requests.Children.Add(AdminUi.Label("대기 중인 가입 신청이 없습니다. 교직원이 교사 메신저에서 ‘계정 신청’을 보내면 여기에 표시됩니다.","Muted",13));
         var requestCard=AdminUi.Card(requests);requestCard.VerticalAlignment=VerticalAlignment.Top;content.Children.Add(requestCard);
         content.SizeChanged+=(_,_)=>{var wide=content.ActualWidth>=760;Grid.SetColumn(requestCard,wide?2:0);Grid.SetRow(requestCard,wide?0:1);Grid.SetColumnSpan(formCard,wide?1:3);Grid.SetColumnSpan(requestCard,wide?1:3);requestCard.Margin=new Thickness(0,wide?0:16,0,0);};
+    }
+}
+public sealed partial class OfficeWindow
+{
+    // The check: on a short window the list is scrolled to its end and the selected teacher's panel, save button and all,
+    // is still in view. Returns where the save button ended up, or null when the list was too short to scroll.
+    internal async Task<(double Top, double Bottom, double Window)?> VerifyStaffPanel()
+    {
+        static IEnumerable<T> Find<T>(DependencyObject node) where T : DependencyObject
+        {
+            for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(node); i++)
+            { var child = System.Windows.Media.VisualTreeHelper.GetChild(node, i); if (child is T found) yield return found; foreach (var deeper in Find<T>(child)) yield return deeper; }
+        }
+        Button? save = null;
+        for (var i = 0; i < 100 && save is null; i++) { UpdateLayout(); save = Find<Button>(this).FirstOrDefault(b => b.Content as string == "변경 저장"); if (save is null) await Task.Delay(100); }
+        if (save is null) throw new InvalidOperationException("교직원·권한 화면에 변경 저장 버튼이 없음");
+        var scroll = (ScrollViewer)surface.Child; UpdateLayout();
+        if (scroll.ScrollableHeight <= 0) return null;
+        scroll.ScrollToEnd(); UpdateLayout(); await Task.Delay(150); UpdateLayout();
+        var top = save.TransformToAncestor(this).Transform(new Point()).Y;
+        return (top, top + save.ActualHeight, ActualHeight);
     }
 }

@@ -216,7 +216,11 @@ public sealed partial class LocalServerWindow
         var content=new StackPanel{MaxWidth=520,HorizontalAlignment=HorizontalAlignment.Left};
         StackPanel Field(string label,FrameworkElement input){var field=new StackPanel{Margin=new Thickness(0,0,0,14)};var caption=AdminUi.Label(label,"Muted",13);caption.Margin=new Thickness(0,0,0,6);field.Children.Add(caption);field.Children.Add(input);content.Children.Add(field);return field;}
         var card=cards.First(c=>c.Service==service);var local=card.Host.Installed&&card.Activated;
-        var address=new TextBox{Text=local&&card.Mode.SelectedIndex==0?(service=="office"?"http://localhost:5080":"http://localhost:5081"):local&&Simple(card)?"https://localhost:"+SimpleOperation.Port(service):"",MinWidth=360,ToolTip="학교에서 안내한 해당 서버의 HTTPS 주소"};
+        // The server on this PC listens on IPv4 only. "localhost" makes Windows try IPv6 first and wait about 2 seconds for
+        // every new connection, so the administrator pages felt like signing in again; 127.0.0.1 connects at once.
+        var address=new TextBox{Text=local&&card.Mode.SelectedIndex==0?(service=="office"?"http://127.0.0.1:5080":"http://127.0.0.1:5081"):local&&Simple(card)?"https://127.0.0.1:"+SimpleOperation.Port(service):"",MinWidth=360,ToolTip="학교에서 안내한 해당 서버의 HTTPS 주소"};
+        // The same certificate was trusted for localhost when this server was set up; 127.0.0.1 takes that trust over.
+        if(local&&Simple(card)){var port=SimpleOperation.Port(service);if(CertificatePins.Pinned("https://127.0.0.1:"+port) is null&&CertificatePins.Pinned("https://localhost:"+port) is{} known)CertificatePins.Trust("https://127.0.0.1:"+port,known);}
         var addressField=Field("서버 주소",address);
         // The server on this PC needs no address typing; another server's address stays one click away.
         Button? other=null;DockPanel? here=null;

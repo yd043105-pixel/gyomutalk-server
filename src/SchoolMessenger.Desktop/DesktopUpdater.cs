@@ -34,6 +34,11 @@ internal static class DesktopUpdater
     static readonly HttpClient download=new(){Timeout=TimeSpan.FromMinutes(30)};
     static Task<bool>? preparation;
     static string? staged;
+    // When the program opened (a version found then is installed within the next minutes), and whether the install
+    // under way began from the administrator stopping every server.
+    // lastDownload: when the automatic install last began downloading, so a failing download is not repeated every minute.
+    static DateTime opened,lastDownload;
+    static bool afterStop;
     internal static void Start(Window window,bool manager)
     {
         if(Environment.GetCommandLineArgs().Any(a=>a.StartsWith("--verify",StringComparison.Ordinal)))return;
@@ -60,13 +65,17 @@ internal static class DesktopUpdater
             Native.win_sparkle_init();initialized=true;
             // Looked for as soon as the program opens, on the sign-in screen, so the offer does not pop up over a name being typed.
             var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
-            // Every start looks for a new version once; a program left running looks again a day after the last look.
-            var started=true;
+            // Every start looks for a new version once. A program left running looks again a day after the last look, and a
+            // server PC that installs by itself every hour, so a version released during the day is waiting by the evening.
+            var started=true;opened=DateTime.UtcNow;
             timer.Tick+=(_,_)=>
             {
-                timer.Interval=TimeSpan.FromHours(1);
-                if(enabled&&(started||DateTimeOffset.UtcNow-LastCheck()>TimeSpan.FromDays(1)))_=Check(owner,false,null,started);
-                else if(pending is not null&&Quiet())_=AutoInstall();
+                timer.Interval=TimeSpan.FromMinutes(1);
+                var every=Unattended?TimeSpan.FromHours(1):TimeSpan.FromDays(1);
+                if(enabled&&(started||DateTimeOffset.UtcNow-LastCheck()>every))_=Check(owner,false,null,started);
+                // Servers still starting when the program opened put the install off by a minute or two, not until the evening.
+                // In the evening a download that failed is tried again an hour later.
+                else if(pending is not null&&(DateTime.UtcNow-opened<TimeSpan.FromMinutes(10)&&lastDownload==default||Quiet()&&DateTime.UtcNow-lastDownload>=TimeSpan.FromHours(1)))_=AutoInstall();
                 started=false;
             };timer.Start();
             CleanStaged(Folder);
@@ -102,19 +111,33 @@ internal static class DesktopUpdater
         var dialog=new Window{Title="프로그램 업데이트",Owner=window,Width=460,SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,WindowStartupLocation=WindowStartupLocation.CenterOwner,Style=(Style)Application.Current.FindResource("SchoolWindow")};
         var page=new StackPanel{Margin=new Thickness(24)};var heading=AdminUi.PageTitle("프로그램 업데이트","지금 버전 "+typeof(App).Assembly.GetName().Version!.ToString(3)+" · GitHub의 정식 릴리즈를 확인하고, 설치파일은 서명을 검증한 뒤 실행합니다.");heading.Margin=new Thickness(0,0,0,16);page.Children.Add(heading);
         var panel=new StackPanel();page.Children.Add(AdminUi.Card(panel));dialog.SetResourceReference(Window.BackgroundProperty,"Soft");
-        var automatic=new CheckBox{Content="시작할 때와 하루에 한 번 새 버전 자동 확인",IsChecked=enabled};
+        var automatic=new CheckBox{Content=Unattended?"시작할 때와 한 시간마다 새 버전 자동 확인":"시작할 때와 하루에 한 번 새 버전 자동 확인",IsChecked=enabled};
         automatic.Click+=(_,_)=>{try{Directory.CreateDirectory(Path.GetDirectoryName(setting)!);File.WriteAllText(setting,automatic.IsChecked==true?"true":"false");enabled=automatic.IsChecked==true;}catch(IOException e){automatic.IsChecked=enabled;Notice.Show(dialog,e.Message,"설정 저장 실패");}};panel.Children.Add(automatic);
         if(product=="server")
         {
             var install=new CheckBox{Content="새 버전을 자동으로 설치",IsChecked=taskReady&&autoInstall,IsEnabled=taskReady,Margin=new Thickness(0,10,0,0)};
             install.Click+=(_,_)=>{try{Directory.CreateDirectory(Folder);File.WriteAllText(Path.Combine(Folder,"automatic.txt"),install.IsChecked==true?"true":"false");autoInstall=install.IsChecked==true;if(!autoInstall)pending=null;}catch(IOException e){install.IsChecked=autoInstall;Notice.Show(dialog,e.Message,"설정 저장 실패");}};panel.Children.Add(install);
-            var when=AdminUi.Label(taskReady?"관리자 프로그램을 켤 때나 평일 저녁 6시~아침 7시·주말에 새 버전이 보이면, 서버를 멈추고 백업한 뒤 설치하고 다시 켭니다. Windows 확인 창은 뜨지 않습니다.":"이 PC에서는 쓸 수 없습니다. 서버 설치파일을 기본 설치 폴더에 한 번 다시 설치하면 켜집니다.","Muted",12);
+            var when=AdminUi.Label(taskReady?"관리자 프로그램을 켤 때나 평일 저녁 6시~아침 7시·주말에 새 버전이 있으면, 서버를 멈추고 백업한 뒤 설치하고 다시 켭니다. 낮에도 서버를 모두 멈추면 그때 설치합니다. Windows 확인 창은 뜨지 않습니다.":"이 PC에서는 쓸 수 없습니다. 서버 설치파일을 기본 설치 폴더에 한 번 다시 설치하면 켜집니다.","Muted",12);
             when.TextWrapping=TextWrapping.Wrap;when.Margin=new Thickness(26,4,0,0);panel.Children.Add(when);
         }
         var note=AdminUi.Label("학교 네트워크에서 GitHub 연결을 허용해야 합니다.","Muted",12);note.Margin=new Thickness(0,8,0,0);panel.Children.Add(note);
         var check=new Button{Content="지금 확인",HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,16,0,0)};check.SetResourceReference(FrameworkElement.StyleProperty,"PrimaryButton");check.Click+=async(_,_)=>{check.IsEnabled=false;check.Content="확인하는 중…";await Check(dialog,true,dialog.Close);};panel.Children.Add(check);dialog.Content=page;return dialog;
     }
     static string Folder=>Path.GetDirectoryName(setting)!;
+    // A server PC whose update task is ready and whose automatic install is on.
+    static bool Unattended=>product=="server"&&taskReady&&autoInstall;
+    // The 관리자 프로그램 calls this when the administrator has just stopped the last running server: nobody is being
+    // served, so a new version is offered right away (and installed after a short countdown) instead of in the evening.
+    internal static void ServersStopped(){if(initialized&&enabled&&product=="server")_=Check(owner,false,null,false,true);}
+    // What a version found by a check leads to: "offer" (the window with 이 버전 건너뛰기), "countdown" (the window installs by
+    // itself after 10 seconds unless 나중에), "install" (downloaded and installed with no window) or "wait" (kept for the evening,
+    // or until the servers are stopped). Each version goes the automatic ways once; after a failure it is offered.
+    internal static string Route(bool manual,bool startup,bool stopped,bool server,bool unattended,bool tried,bool quiet)
+    {
+        if(manual||tried)return "offer";
+        if(server)return !unattended?"offer":stopped?"countdown":startup||quiet?"install":"wait";
+        return startup?"countdown":"offer";
+    }
     // Each update copies its installer (50~140 MB) into a folder of its own; once it has run (result.txt written) or a day has
     // passed, nothing reads it again, so it goes when the program next starts instead of piling up on every teacher PC.
     internal static void CleanStaged(string root)
@@ -128,7 +151,7 @@ internal static class DesktopUpdater
         }
     }
     static DateTimeOffset LastCheck(){try{return DateTimeOffset.FromUnixTimeSeconds(long.Parse(File.ReadAllText(Path.Combine(Folder,"last-check.txt"))));}catch(Exception e)when(e is IOException or FormatException or OverflowException or ArgumentException){return DateTimeOffset.MinValue;}}
-    static async Task Check(Window? from,bool manual,Action? before=null,bool startup=false)
+    static async Task Check(Window? from,bool manual,Action? before=null,bool startup=false,bool stopped=false)
     {
         if(checking){before?.Invoke();return;}checking=true;
         var current=typeof(App).Assembly.GetName().Version!.ToString(3);
@@ -138,23 +161,22 @@ internal static class DesktopUpdater
             try{Directory.CreateDirectory(Folder);File.WriteAllText(Path.Combine(Folder,"last-check.txt"),DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString());}catch(IOException){}
             before?.Invoke();from=from is {IsVisible:true}?from:owner;
             if(offer is null||offer.Version<=Version.Parse(current)){if(manual)Notice.Show(from,"최신 버전("+current+")을 사용하고 있습니다.","프로그램 업데이트");return;}
-            if(!manual&&taskReady&&autoInstall&&!TriedAutomatically(offer))
-            {
-                // Installed right away when the program has just opened, otherwise in the evening, at night or at the weekend.
-                pending=offer;if(startup||Quiet())await AutoInstall();return;
-            }
-            // The teacher program, just opened: a few lines about the new version, then it installs by itself unless 나중에 is chosen.
-            // Each version is tried this way once; after that it is offered like any other.
-            var automatic=startup&&product=="windows"&&!TriedAutomatically(offer);
+            var route=Route(manual,startup,stopped,product=="server",Unattended,TriedAutomatically(offer),Quiet());
+            // Installed right away when the program has just opened or in the evening, at night or at the weekend; otherwise kept.
+            if(route is "install" or "wait"){pending=offer;if(route=="install")await AutoInstall();return;}
+            // The teacher program just opened, or a server PC whose servers were all just stopped: a few lines about the new
+            // version, then it installs by itself unless 나중에 is chosen.
+            var automatic=route=="countdown";
             var skipped=Path.Combine(Folder,"skipped.txt");
             if(!manual&&!automatic&&File.Exists(skipped)&&File.ReadAllText(skipped)==offer.Version.ToString())return;
             shown=offer;
-            var choice=ShowOffer(from,offer,current,product=="server"?"교무톡 관리자":"교무톡",countdown:automatic?10:0);
+            var choice=ShowOffer(from,offer,current,product=="server"?"교무톡 관리자":"교무톡",countdown:automatic?10:0,note:automatic&&stopped?StoppedNote:null);
             if(automatic&&choice=="install")try{File.WriteAllText(Path.Combine(Folder,"automatic-attempt.txt"),offer.Version.ToString());}catch(IOException){}
             switch(choice)
             {
-                // WinSparkle fetches the same feed again, verifies the signature and shows download progress.
-                case "install":Native.win_sparkle_check_update_with_ui_and_install();break;
+                // WinSparkle fetches the same feed again, verifies the signature and shows download progress. After the
+                // servers were stopped by hand, the countdown was the confirmation, and the stopped servers come back afterwards.
+                case "install":afterStop=automatic&&stopped;Native.win_sparkle_check_update_with_ui_and_install();break;
                 case "skip":try{File.WriteAllText(skipped,offer.Version.ToString());}catch(IOException){}break;
             }
         }
@@ -184,8 +206,9 @@ internal static class DesktopUpdater
             }).Where(o=>o is not null).MaxBy(o=>o!.Version);
         }
     }
+    internal const string StoppedNote="서버가 모두 멈춰 있어 지금 설치합니다. 설치를 마치면 관리자 프로그램과 방금 멈춘 서버를 다시 켭니다.";
     // Returns "install", "skip" or "later".
-    internal static string ShowOffer(Window? from,UpdateOffer offer,string current,string app,Action<Window>? shown=null,int countdown=0)
+    internal static string ShowOffer(Window? from,UpdateOffer offer,string current,string app,Action<Window>? shown=null,int countdown=0,string? note=null)
     {
         var choice="later";
         var dialog=new Window{Title="프로그램 업데이트",Width=460,SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,ShowInTaskbar=from is null,
@@ -197,10 +220,10 @@ internal static class DesktopUpdater
         var header=new StackPanel{Margin=new Thickness(0,0,0,16)};DockPanel.SetDock(header,Dock.Top);
         var badge=new Border{CornerRadius=new CornerRadius(10),Padding=new Thickness(9,2,9,3),HorizontalAlignment=HorizontalAlignment.Left,Child=Text("새 버전 "+offer.Version.ToString(3),12,"Blue",FontWeights.SemiBold)};
         badge.SetResourceReference(Border.BackgroundProperty,"Pale");header.Children.Add(badge);
-        var title=Text(app+"을 업데이트할 수 있습니다",18,"Ink",FontWeights.SemiBold);title.Margin=new Thickness(0,10,0,3);header.Children.Add(title);
+        var title=Text(app+((app[^1]-0xAC00)%28==0?"를":"을")+" 업데이트할 수 있습니다",18,"Ink",FontWeights.SemiBold);title.Margin=new Thickness(0,10,0,3);header.Children.Add(title);
         header.Children.Add(Text("지금 사용 중인 버전은 "+current+"입니다.",12.5,"Muted",FontWeights.Normal));
         var footer=new StackPanel{Margin=new Thickness(0,14,0,0)};DockPanel.SetDock(footer,Dock.Bottom);
-        footer.Children.Add(Text("설치파일의 게시자 서명을 확인한 뒤 설치합니다. 설치하는 동안 프로그램이 잠시 닫힙니다.",12,"Muted",FontWeights.Normal));
+        footer.Children.Add(Text(note??"설치파일의 게시자 서명을 확인한 뒤 설치합니다. 설치하는 동안 프로그램이 잠시 닫힙니다.",12,"Muted",FontWeights.Normal));
         var actions=new DockPanel{Margin=new Thickness(0,18,0,0),LastChildFill=false};footer.Children.Add(actions);
         Button Action(string label,string value,string? style,Dock dock)
         {var button=new Button{Content=label,MinWidth=76,Margin=new Thickness(dock==Dock.Right?8:0,0,0,0)};if(style is not null)button.SetResourceReference(FrameworkElement.StyleProperty,style);button.Click+=(_,_)=>{choice=value;dialog.Close();};DockPanel.SetDock(button,dock);actions.Children.Add(button);return button;}
@@ -241,7 +264,7 @@ internal static class DesktopUpdater
     }
     static async Task<bool> PrepareOnUi()
     {
-        if(owner is LocalServerWindow manager)return prepared=await manager.PrepareForUpdate();
+        if(owner is LocalServerWindow manager)return prepared=await manager.PrepareForUpdate(afterStop,afterStop);
         if(owner is null)return false;
         if(owner is MainWindow messenger ? messenger.HasOpenWork : owner.OwnedWindows.Cast<Window>().Any(w=>w.IsVisible))
         {Notice.Show(owner,"작성 중인 메시지와 다른 업무 창을 저장하고 닫은 뒤 업데이트를 다시 실행하세요.","업데이트 대기");preparation=null;return false;}
@@ -269,7 +292,7 @@ internal static class DesktopUpdater
         }
         catch(Exception e)
         {
-            Application.Current.Dispatcher.BeginInvoke(new Action(async()=>{if(owner is LocalServerWindow manager)await manager.CancelUpdate();preparation=null;prepared=false;Notice.Show(owner,e.Message,"업데이트 시작 실패");}));return -1;
+            Application.Current.Dispatcher.BeginInvoke(new Action(async()=>{if(owner is LocalServerWindow manager)await manager.CancelUpdate();preparation=null;prepared=false;afterStop=false;Notice.Show(owner,e.Message,"업데이트 시작 실패");}));return -1;
         }
     }
     // The note after an update; an automatic one also lists what changed, since nobody saw it beforehand.
@@ -306,7 +329,7 @@ internal static class DesktopUpdater
             if(!offer.Url.StartsWith("https://github.com/yd043105-pixel/gyomutalk-"+product+"/releases/download/",StringComparison.Ordinal)||offer.Signature.Length==0||offer.Length<=0){pending=null;return;}
             // Someone working in the program: look again in an hour.
             if(manager.UpdateBusy)return;
-            cache=Path.Combine(Folder,Guid.NewGuid().ToString("N"));Directory.CreateDirectory(cache);var file=Path.Combine(cache,"update.exe");
+            lastDownload=DateTime.UtcNow;cache=Path.Combine(Folder,Guid.NewGuid().ToString("N"));Directory.CreateDirectory(cache);var file=Path.Combine(cache,"update.exe");
             using(var response=await download.GetAsync(offer.Url,HttpCompletionOption.ResponseHeadersRead))
             {response.EnsureSuccessStatusCode();await using var target=File.Create(file);await response.Content.CopyToAsync(target);}
             if(new FileInfo(file).Length!=offer.Length)return;
@@ -322,7 +345,7 @@ internal static class DesktopUpdater
         finally{installing=false;if(cache is not null)try{Directory.Delete(cache,true);}catch(Exception e)when(e is IOException or UnauthorizedAccessException){}}
     }
     static void Quit()=>Application.Current.Dispatcher.BeginInvoke(new Action(()=>{if(owner is LocalServerWindow manager)manager.CompleteUpdateShutdown();else Application.Current.Shutdown();}));
-    static void OnFailure()=>Application.Current.Dispatcher.BeginInvoke(new Action(async()=>{if(prepared&&owner is LocalServerWindow manager)await manager.CancelUpdate();prepared=false;preparation=null;}));
+    static void OnFailure()=>Application.Current.Dispatcher.BeginInvoke(new Action(async()=>{if(prepared&&owner is LocalServerWindow manager)await manager.CancelUpdate();prepared=false;preparation=null;afterStop=false;}));
     internal static void Cleanup(){if(initialized){Native.win_sparkle_cleanup();initialized=false;}}
     static class Native
     {

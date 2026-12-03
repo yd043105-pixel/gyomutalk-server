@@ -37,6 +37,7 @@ public partial class ChatWindow : Window
         if (single) { ListColumn.Width = new GridLength(0); ListPane.Visibility = Visibility.Collapsed; Width = 560; MinWidth = 420; }
         else { ListColumn.Width = new GridLength(1, GridUnitType.Star); RoomColumn.Width = new GridLength(0); ListPane.BorderThickness = new Thickness(0); ChatPane.Visibility = Visibility.Collapsed; Grid.SetColumn(EmptyHost, 0); EmptyHost.Margin = new Thickness(0, 64, 0, 0); Width = 340; MinWidth = 300; Title = "교무톡 · 채팅 목록"; }
         main.ChatChanged += Changed;
+        SourceInitialized += (_, _) => ApplyLook();
         Closed += (_, _) => { main.ChatChanged -= Changed; DiscardFiles(); };
         // Someone reading another window has not read the new message yet; coming back here does.
         Loaded += async (_, _) => { await Run(async () => { if (selected is { Length: > 0 }) await CreateRoom(selected, ""); else await ReloadRooms(room); }); Activated += async (_, _) => await Run(Refresh); };
@@ -234,6 +235,22 @@ public partial class ChatWindow : Window
         foreach (var file in added) files.Remove(file);
         return added.Length == 1 && Path.GetFileName(paths[0]).StartsWith("붙여넣은 사진", StringComparison.Ordinal) && new FileInfo(paths[0]).Length > 0;
     }
+    // A pasted capture sent in the chat shows as a picture in its line.
+    internal async Task<bool> VerifyPictureLine(IDataObject data)
+    {
+        await AddPaths(ClipboardFiles.From(data)); BodyBox.Text = "협의 자료 사진입니다"; await SendMessage();
+        for (var i = 0; i < 100; i++) { UpdateLayout(); if (Below<Image>(MessagesList).Any()) return true; await Task.Delay(100); }
+        return false;
+        static IEnumerable<T> Below<T>(DependencyObject parent) where T : DependencyObject
+        {
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+            {
+                var child = VisualTreeHelper.GetChild(parent, i);
+                if (child is T found) yield return found;
+                foreach (var deeper in Below<T>(child)) yield return deeper;
+            }
+        }
+    }
     internal async Task<string> VerifyTakeBack(string path)
     {
         var file = new SourceFile(path) { Uploaded = await main.Api!.Upload(path) }; files.Add(file);
@@ -294,6 +311,12 @@ public partial class ChatWindow : Window
         }
     }
     async void MessageKey(object sender, KeyEventArgs e) { if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0) { e.Handled = true; await Run(SendMessage); } }
+    // A picture sent in the chat shows in the line itself; the button under it still saves the file.
+    void PictureLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ContentControl { Content: null, Tag: Attachment file } host || !MessagePictures.IsPicture(file.Name) || file.Size > MessageArchive.PictureLimit) return;
+        host.Content = MessagePictures.View(() => MessagePictures.Load(main, file.Id), 300);
+    }
     void ShowFolder(object sender, RoutedEventArgs e) => Downloads.ShowFile(((FrameworkElement)sender).Tag as Attachment);
     async void Download(object sender, RoutedEventArgs e)
     {

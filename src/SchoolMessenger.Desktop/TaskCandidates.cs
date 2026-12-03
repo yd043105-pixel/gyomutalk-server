@@ -10,6 +10,8 @@ public static class TaskCandidates
     const string Verbs = "제출|작성|회신|준비|신청|참석|송부|입력|기재|등록|업로드|확인|검토|수합|취합|점검|참여|보내|열어|올려";
     // A request is a known action with a polite ending, or anything asked for by a date ("금요일까지 알려 주세요").
     static readonly Regex Request = new($@"({Verbs}).*(주세요|바랍니다|부탁|하세요|해요|하기|요청)|까지.*(주세요|바랍니다|부탁)", RegexOptions.NonBacktracking);
+    // "혹시 이상이 있는 경우 연락 부탁드립니다", "궁금한 점은 문의해 주세요": asked only if something comes up, so not a task.
+    static readonly Regex Conditional = new(@"혹시|문의|궁금|경우|있으면|있으시면|있을\s*(?:시|때)|없으면|없으시면|필요하시면|필요한\s*경우", RegexOptions.NonBacktracking);
     static readonly Regex Ended = new(@"취소|철회|제출\s*완료|제출했|제출하셨|제출하지\s*마|참석하지\s*마|참고\s*(하시기|바랍|해\s*주)|양해", RegexOptions.NonBacktracking);
     static readonly Regex Dates = new(@"(?:(\d{4})\s*년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일|\d{4}-\d{2}-\d{2}|오늘|내일|모레|(?:다음|이번)\s*주(?:\s*[월화수목금토일]요일)?|[월화수목금토일]요일", RegexOptions.NonBacktracking);
     // The date goes together with its weekday, time and particle, wherever it sits ("11월 7일(금) 오후 3시까지 제출" -> "제출").
@@ -25,6 +27,8 @@ public static class TaskCandidates
     static readonly Dictionary<string, string> Plain = new() { ["보내"] = "보내기", ["열어"] = "열기", ["올려"] = "올리기", ["알려"] = "알리기", ["가져와"] = "가져오기", ["챙겨"] = "챙기기" };
     static readonly Regex PlainVerb = new(@"(보내|열어|올려|알려|가져와|챙겨)$", RegexOptions.NonBacktracking);
     static readonly Regex Sentences = new(@"(?<=[.!?;])\s+|\n");
+    // A suggestion saved before the deadline rule stays only if it would still be suggested: it has a deadline and is not asked "if".
+    public static bool StillSuggested(string? dueDate, string evidence) => dueDate is not null && !Conditional.IsMatch(evidence);
     public static DateOnly KoreanDate(long instant) => DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(instant).ToOffset(TimeSpan.FromHours(9)).DateTime);
     static DateOnly? Parse(Match m, DateOnly today)
     {
@@ -79,7 +83,8 @@ public static class TaskCandidates
             else if (due >= today) { announced = due; announcedTime = time; }
             // A time is only a deadline on a known day.
             if (due is null) time = null;
-            if (!Request.IsMatch(sentence) || Ended.IsMatch(sentence)) continue;
+            // Only a request with a deadline is suggested; "확인 부탁드립니다" with no date is a courtesy, and the teacher adds an undated task by hand.
+            if (due is null || !Request.IsMatch(sentence) || Ended.IsMatch(sentence) || Conditional.IsMatch(sentence)) continue;
             var title = RequestEnding.Replace(ObjectAction.Replace(TimeWords.Replace(DateWithSuffix.Replace(Addressee.Replace(sentence, ""), ""), ""), " $2"), "").Trim(' ', '.', ',');
             title = PlainVerb.Replace(title, v => Plain[v.Value]);
             if (title.Length == 0) title = sentence;

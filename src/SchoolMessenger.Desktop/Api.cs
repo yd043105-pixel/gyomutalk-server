@@ -19,6 +19,15 @@ public sealed class Api : IDisposable
         TaskCanceledException or TimeoutException => "학교 서버가 응답하지 않습니다. 잠시 후 다시 시도하세요.",
         _ => error.Message
     };
+    // Every window shows error.Message, so a dropped connection is rethrown with the words above instead of Windows' own
+    // socket text. The exception type and its inner error stay the same, so code that tells failures apart keeps working.
+    internal static bool Network(Exception error) => error is HttpRequestException or TaskCanceledException or TimeoutException;
+    static Exception Rephrase(Exception error) => error switch
+    {
+        HttpRequestException e => new HttpRequestException(Explain(e), e.InnerException, e.StatusCode),
+        TaskCanceledException e => new TaskCanceledException(Explain(e), e.InnerException),
+        _ => new TimeoutException(Explain(error), error.InnerException)
+    };
 
     public CookieContainer Cookies { get; } = new();
     public Uri Address { get; }
@@ -69,9 +78,13 @@ public sealed class Api : IDisposable
     public async Task<T> Get<T>(string path, CancellationToken cancellationToken = default)
     {
         Counted(path);
-        using var response = await Http.GetAsync(path, cancellationToken);
-        await Check(response);
-        return (await response.Content.ReadFromJsonAsync<T>(Json))!;
+        try
+        {
+            using var response = await Http.GetAsync(path, cancellationToken);
+            await Check(response);
+            return (await response.Content.ReadFromJsonAsync<T>(Json))!;
+        }
+        catch (Exception error) when (Network(error) && !cancellationToken.IsCancellationRequested) { throw Rephrase(error); }
     }
     public async Task<T> Send<T>(HttpMethod method, string path, object? value = null, HttpContent? content = null)
     {
@@ -80,11 +93,15 @@ public sealed class Api : IDisposable
         using var request = new HttpRequestMessage(method, path);
         request.Headers.Add("X-CSRF-TOKEN", Session!.CsrfToken);
         request.Content = content ?? JsonContent.Create(value ?? new { });
-        using var response = await (content?.Headers.ContentType?.MediaType=="application/octet-stream" ? transfers : Http).SendAsync(request);
-        await Check(response);
-        if (response.Content.Headers.ContentLength == 0) return default!;
-        var text = await response.Content.ReadAsStringAsync();
-        return string.IsNullOrEmpty(text) ? default! : JsonSerializer.Deserialize<T>(text, Json)!;
+        try
+        {
+            using var response = await (content?.Headers.ContentType?.MediaType=="application/octet-stream" ? transfers : Http).SendAsync(request);
+            await Check(response);
+            if (response.Content.Headers.ContentLength == 0) return default!;
+            var text = await response.Content.ReadAsStringAsync();
+            return string.IsNullOrEmpty(text) ? default! : JsonSerializer.Deserialize<T>(text, Json)!;
+        }
+        catch (Exception error) when (Network(error)) { throw Rephrase(error); }
     }
     // The administrator program on the server PC: the key the local server keeps in its data folder instead of a password.
     public async Task LocalAdmin(string key)
@@ -121,7 +138,10 @@ public sealed class Api : IDisposable
         AttachmentDownload.Save(transfers,$"api/attachments/{id}/download",Session!.User!.Id,destination,Check,progress,cancellation);
     public async Task DownloadPath(string path, string destination)
     {
-        using var response = await Http.GetAsync(path, HttpCompletionOption.ResponseHeadersRead);
+        HttpResponseMessage response;
+        try { response = await Http.GetAsync(path, HttpCompletionOption.ResponseHeadersRead); }
+        catch (Exception error) when (Network(error)) { throw Rephrase(error); }
+        using var _ = response;
         await Check(response);
         var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".part";
         try

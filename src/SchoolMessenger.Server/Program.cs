@@ -509,6 +509,8 @@ IResult SendStoredMessage(SendMessage request, HttpContext c, IHubContext<Messag
         return Error("제목·본문·수신자를 확인하세요. 첨부는 최대 10개입니다.");
     var sender = store.GetUser(UserId(c))!;
     if (!MessageFormatRules.Valid(request.Format, request.Body!)) return Error("본문 서식과 내용을 확인하세요.");
+    // A picture in the body must be one of this message's own attachments, so readers can only be shown what they may download.
+    if (MessageFormatRules.Images(request.Format).Any(image => !request.AttachmentIds.Contains(image))) return Error("본문 그림을 첨부에서 찾지 못했습니다. 그림을 다시 넣어 주세요.");
     if(request.ScheduledAt is not null)return roomId is null?scheduled.Add(request,c):Error("채팅에는 예약 발송을 사용할 수 없습니다.");
     if(!scheduledDelivery&&scheduled.Exists(sender.Id,request.ClientId!))return Error("예약에 사용한 요청 번호로 즉시 전송할 수 없습니다.",409);
     // Preserve fingerprints for ordinary messages queued by an older desktop version.
@@ -616,7 +618,7 @@ api.MapGet("/messages", (HttpContext c, string? box, string? q, string? person, 
         FROM Messages m JOIN Users u ON u.Id=m.SenderId
         WHERE
         """ + (box == "conversation" ? " (m.SenderId=$user OR EXISTS(SELECT 1 FROM Recipients r WHERE r.MessageId=m.Id AND r.UserId=$user)) " : sent ? " m.SenderId=$user " : " EXISTS(SELECT 1 FROM Recipients r WHERE r.MessageId=m.Id AND r.UserId=$user) ") +
-        " AND NOT EXISTS(SELECT 1 FROM MessageRecalls mr WHERE mr.MessageId=m.Id) AND NOT EXISTS(SELECT 1 FROM ChatEntries ce WHERE ce.MessageId=m.Id) AND ($person='' OR m.SenderId=$person OR EXISTS(SELECT 1 FROM Recipients r WHERE r.MessageId=m.Id AND r.UserId=$person)) " +
+        " AND NOT EXISTS(SELECT 1 FROM MessageRecalls mr WHERE mr.MessageId=m.Id) AND NOT EXISTS(SELECT 1 FROM ChatEntries ce WHERE ce.MessageId=m.Id) AND NOT EXISTS(SELECT 1 FROM MessageDeletions md WHERE md.UserId=$user AND md.MessageId=m.Id) AND ($person='' OR m.SenderId=$person OR EXISTS(SELECT 1 FROM Recipients r WHERE r.MessageId=m.Id AND r.UserId=$person)) " +
         (box == "unread" ? " AND EXISTS(SELECT 1 FROM Recipients r WHERE r.MessageId=m.Id AND r.UserId=$user AND r.ReadAt IS NULL) " : "") +
         " AND ($q='' OR instr(u.Name,$q)>0 OR (NOT " + MessageStorage.Kept + " AND (instr(m.Title,$q)>0 OR instr(m.Body,$q)>0))) AND m.CreatedAt>=$from AND m.CreatedAt<=$to ORDER BY m.CreatedAt DESC,m.Id DESC LIMIT 100 OFFSET $offset";
     var rows = store.Query(sql, r => new

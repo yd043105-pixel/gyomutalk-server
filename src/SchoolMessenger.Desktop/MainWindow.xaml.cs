@@ -60,7 +60,7 @@ public partial class MainWindow : Window
         {
             var file = Path.Combine(LocalDirectory, "preferences.json");
             if (File.Exists(file) && JsonSerializer.Deserialize<Preferences>(File.ReadAllText(file)) is { } preferences)
-            { MutedRooms.UnionWith(preferences.MutedRooms ?? []); schoolPick.Set(preferences.SchoolName, preferences.SchoolAddress); ServerAddress.Text = connectedAddress = preferences.ServerAddress; UsernameBox.Text = preferences.Username; Quiet.IsChecked = preferences.Quiet; DoNotDisturb.IsChecked = preferences.DoNotDisturb; RememberLogin.IsChecked = preferences.AutoLogin; Favorites = preferences.Favorites.ToHashSet(); Appearance.Apply(preferences.ThemeId, preferences.Glass); SetAutomaticAway(preferences.IdleMinutes); CompactRoster = preferences.Layout >= 1 ? preferences.CompactRoster : true; PinnedRooms.Clear(); PinnedRooms.AddRange((preferences.PinnedRooms ?? []).Distinct()); }
+            { MutedRooms.UnionWith(preferences.MutedRooms ?? []); schoolPick.Set(preferences.SchoolName, preferences.SchoolAddress); ServerAddress.Text = connectedAddress = preferences.ServerAddress; UsernameBox.Text = preferences.Username; Quiet.IsChecked = preferences.Quiet; DoNotDisturb.IsChecked = preferences.DoNotDisturb; RememberLogin.IsChecked = preferences.AutoLogin; Favorites = preferences.Favorites.ToHashSet(); Appearance.Apply(preferences.ThemeId, preferences.Glass); SetAutomaticAway(preferences.IdleMinutes); CompactRoster = preferences.Layout >= 1 ? preferences.CompactRoster : true; PinnedRooms.Clear(); PinnedRooms.AddRange((preferences.PinnedRooms ?? []).Distinct()); MailboxListWidth = Math.Clamp(preferences.MailboxListWidth, 250, 900); ChatOpacity = Math.Clamp(preferences.ChatOpacity, ChatWindow.LeastOpacity, 1); ChatTopmost = preferences.ChatTopmost; }
         }
         catch (Exception error) when (error is IOException or JsonException) { LoginMessage("설정을 읽지 못했습니다. 서버 주소를 확인하세요."); }
         loginOptionsReady = true;
@@ -114,7 +114,11 @@ public partial class MainWindow : Window
         }
         RememberLogin.IsChecked = true; SavePreferences();
     }
-    public void SavePreferences() => File.WriteAllText(Path.Combine(LocalDirectory, "preferences.json"), JsonSerializer.Serialize(new Preferences(ServerAddress.Text, UsernameBox.Text, Quiet.IsChecked, Favorites.ToArray(), DoNotDisturb.IsChecked, RememberLogin.IsChecked == true, Appearance.Selected, Appearance.Glass,AutomaticAwayMinutes,schoolPick.Selected?.Name ?? SchoolSearch.Text.Trim(),schoolPick.Selected?.Address ?? "",MutedRooms.ToArray(),CompactRoster,PinnedRooms.ToArray(),1)));
+    public void SavePreferences() => File.WriteAllText(Path.Combine(LocalDirectory, "preferences.json"), JsonSerializer.Serialize(new Preferences(ServerAddress.Text, UsernameBox.Text, Quiet.IsChecked, Favorites.ToArray(), DoNotDisturb.IsChecked, RememberLogin.IsChecked == true, Appearance.Selected, Appearance.Glass,AutomaticAwayMinutes,schoolPick.Selected?.Name ?? SchoolSearch.Text.Trim(),schoolPick.Selected?.Address ?? "",MutedRooms.ToArray(),CompactRoster,PinnedRooms.ToArray(),1,MailboxListWidth,ChatOpacity,ChatTopmost)));
+    // Kept on this PC: the mailbox list width, and how see-through and whether always on top the chat room windows are.
+    public double MailboxListWidth { get; set; } = 330;
+    public double ChatOpacity { get; set; } = 1;
+    public bool ChatTopmost { get; set; }
     // 작게 보기: one short line per person, so a long staff list fits on the screen and folders are found with little scrolling.
     public bool CompactRoster { get; private set; } = true;
     public void SetCompactRoster(bool compact) { CompactRoster = compact; RenderTree(); }
@@ -231,6 +235,9 @@ public partial class MainWindow : Window
         hub = new HubConnectionBuilder().WithUrl(new Uri(Api.Address, "hub"), o => { o.Cookies = Api.Cookies; CertificatePins.Apply(o, Api.Address); }).WithAutomaticReconnect().Build();
         hub.On<string>("NewMessage", async id => await Dispatcher.InvokeAsync(() => Run(async () => { var fresh = knownIncoming.Add(id); await RefreshMessages(); if (fresh) await NotifyUnread("message", null); })).Task.Unwrap());
         hub.On<string>("MessageRecalled", async id => await Dispatcher.InvokeAsync(() => Run(async()=>{Archive.Remove(id);await RefreshMessages();})).Task.Unwrap());
+        // Deleted on this or another of the teacher's PCs: this PC's copy goes too.
+        hub.On<string>("MessageDeleted", async id => await Dispatcher.InvokeAsync(() => Run(async()=>{Archive.Remove(id);await RefreshMessages();})).Task.Unwrap());
+        hub.On<string>("MessageRead", async resource => await Dispatcher.InvokeAsync(() => Run(() => NotifyRead(resource))).Task.Unwrap());
         // A notice to everyone is read by many people within minutes, and people come and go all day: such changes are
         // gathered for a few seconds and shown at once, instead of reloading for each one.
         hub.On<string>("ReadChanged", _ => { Dispatcher.InvokeAsync(() => Gather("read", RefreshWindows)); return Task.CompletedTask; });
@@ -551,7 +558,20 @@ public partial class MainWindow : Window
         Add(Favorites.Contains(person.Id) ? "즐겨찾기 해제" : "즐겨찾기 추가", (_, _) => { if (!Favorites.Add(person.Id)) Favorites.Remove(person.Id); SavePreferences(); RenderTree(); });
         return menu;
     }
-    async Task Run(Func<Task> action) { try { await action(); } catch (Exception error) { StatusLabel.Text = error.Message; } }
+    // A dropped connection says so in plain words and clears itself the next time the server answers,
+    // so an old failure is not left under "학교 서버 연결됨".
+    internal const string ServerQuiet = "학교 서버에 잠시 연결하지 못했습니다. 저절로 다시 연결하니 기다려 주세요.";
+    async Task Run(Func<Task> action)
+    {
+        try
+        {
+            await action();
+            if (StatusLabel.Text == ServerQuiet) StatusLabel.Text = "";
+            if (ConnectionLabel.Text == "학교 서버 응답 없음 · 다시 연결 중") ConnectionLabel.Text = hub?.State == HubConnectionState.Connected ? "학교 서버 연결됨" : "학교 서버 연결됨 · 수신 확인 30초";
+        }
+        catch (Exception error) when (Api.Network(error)) { StatusLabel.Text = ServerQuiet; ConnectionLabel.Text = "학교 서버 응답 없음 · 다시 연결 중"; }
+        catch (Exception error) { StatusLabel.Text = error.Message; }
+    }
     void SearchPeople(object sender, TextChangedEventArgs e) => RenderTree();
     void ToggleSort(object sender, RoutedEventArgs e) { sortChosen = true; onlineFirst = !onlineFirst; SortButton.Content = onlineFirst ? (rosterOrdered ? "지정순 ↕" : "이름순 ↕") : "접속순 ↕"; var plain = rosterOrdered ? "관리자가 정한 순서" : "이름순"; SortButton.ToolTip = onlineFirst ? "현재 접속자 우선 · 클릭하면 " + plain : "현재 " + plain + " · 클릭하면 접속자 우선"; RenderTree(); }
     void FilterAll(object sender, RoutedEventArgs e) { onlineOnly = awayOnly = false; UpdateFilters(); }
@@ -572,6 +592,9 @@ public partial class MainWindow : Window
             if (selected.Length == 0 && forwardBody is null && (OrganizationTree.SelectedItem as TreeViewItem)?.Tag is Person person) selected = [person.Id];
             var contacts = await Api.Get<Person[]>("api/users");
             var dialog = new ComposeWindow(this, contacts, recipient, title ?? (filesOnly ? "파일 전달" : null), selected);
+            // People ticked in the roster for this message are unticked once it is sent (or saved to send later).
+            var ticked = selected.Where(selectedPeople.Contains).ToArray();
+            dialog.Closed += (_, _) => { if (!dialog.Sent || ticked.Length == 0 || closingWindows) return; selectedPeople.ExceptWith(ticked); SyncRosterChecks(); };
             if (requestSubmission) dialog.CollectFiles.IsChecked = true;
             if (filesOnly) { dialog.BodyBox.Text = "첨부파일을 전달합니다."; dialog.Loaded += (_, _) => dialog.ChooseFiles(); }
             if ((forwardBody ?? body) is { } text) dialog.BodyBox.Text = text;
@@ -785,6 +808,20 @@ public partial class MainWindow : Window
             }
             File.WriteAllText(Path.Combine(directory,"navigation-ui-checks.json"),JsonSerializer.Serialize(new{noScroll=true,compactText=true,railIcons=true,retiredAppMenusAbsent=true,windowSizes=new[]{"450x820","450x760","380x580"},realSchoolData=false}));
             SavePreview(this, output);
+            // A server that does not answer shows plain words (not Windows' socket text) and the line clears once it answers again.
+            using (var nowhere = new Api("https://127.0.0.1:9/"))
+            {
+                Exception? dropped = null;
+                try { await nowhere.Get<JsonElement>("server-info"); } catch (Exception e) { dropped = e; }
+                if (dropped is not System.Net.Http.HttpRequestException || dropped.Message != Api.Explain(dropped) || !dropped.Message.StartsWith("학교 서버")) throw new InvalidOperationException("서버 연결 실패 문구 오류: " + dropped?.Message);
+                var before = (StatusLabel.Text, ConnectionLabel.Text);
+                await Run(() => Task.FromException(dropped));
+                if (StatusLabel.Text != ServerQuiet || !StatusTone.IsProblem(StatusLabel.Text) || ConnectionLabel.Text != "학교 서버 응답 없음 · 다시 연결 중") throw new InvalidOperationException("서버 응답 없음 안내 오류");
+                UpdateLayout(); SavePreview(this, Path.Combine(directory, "server-quiet-preview.png"));
+                await Run(() => Task.CompletedTask);
+                if (StatusLabel.Text.Length > 0 || ConnectionLabel.Text.Contains("응답 없음")) throw new InvalidOperationException("서버가 다시 답한 뒤에도 연결 오류 문구가 남음");
+                (StatusLabel.Text, ConnectionLabel.Text) = before;
+            }
             var originalTheme = Appearance.Selected; var originalGlass = Appearance.Glass;
             var themedInbox = OpenMailbox("received"); await themedInbox.Reload();
             var themeDialog = new AppearanceWindow(this); themeDialog.Show();
@@ -857,6 +894,7 @@ public partial class MainWindow : Window
             if (compose.IsVisible) throw new InvalidOperationException("작성 창 전송 실패: " + compose.Feedback.Text);
             if (!(await Api.Get<MessageItem[]>("api/messages?box=sent")).Any(m => m.Title == "학년 협의회 일정 안내" || Archive.Load(m.Id)?.Message.Title == "학년 협의회 일정 안내")) throw new InvalidOperationException("전송 기록 없음");
             var recallCheck=OpenMailbox("sent");await recallCheck.VerifyRecallState();recallCheck.Close();
+            await VerifyMessageExtras(directory);
             var registration = new RegistrationWindow(ServerAddress.Text) { Owner = this }; registration.Show();
             registration.NameBox.Text = "가입신청교사"; registration.DepartmentBox.Text = "교무기획부";
             registration.PasswordBox.Password = registration.ConfirmBox.Password = Environment.GetEnvironmentVariable("SCHOOL_UI_PASSWORD")!;
@@ -873,7 +911,7 @@ public partial class MainWindow : Window
         catch (Exception error) { Directory.CreateDirectory("artifacts"); File.WriteAllText("artifacts/ui-error.txt", error.ToString()); exiting = true; System.Windows.Application.Current.Shutdown(1); }
     }
 }
-record Preferences(string ServerAddress, string Username, bool Quiet, string[] Favorites, bool DoNotDisturb = false, bool AutoLogin = false, string ThemeId = "blue", bool Glass = true,int IdleMinutes=5,string SchoolName="",string SchoolAddress="",string[]? MutedRooms=null,bool CompactRoster=true,string[]? PinnedRooms=null,int Layout=0);
+record Preferences(string ServerAddress, string Username, bool Quiet, string[] Favorites, bool DoNotDisturb = false, bool AutoLogin = false, string ThemeId = "blue", bool Glass = true,int IdleMinutes=5,string SchoolName="",string SchoolAddress="",string[]? MutedRooms=null,bool CompactRoster=true,string[]? PinnedRooms=null,int Layout=0,double MailboxListWidth=330,double ChatOpacity=1,bool ChatTopmost=false);
 // A person's right-click menu in the 조직도, made when it is first opened: built for every row at every redraw, the
 // menus cost more than the rows themselves.
 sealed class PersonRowMenu(Action<ContextMenu> build) : ContextMenu

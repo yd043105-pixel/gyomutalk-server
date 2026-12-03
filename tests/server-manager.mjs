@@ -14,7 +14,10 @@ mkdirSync(installed,{recursive:true});mkdirSync(output,{recursive:true});
 for(const [folder,project,framework]of [['server','Server','net10.0'],['admin','Desktop','net10.0-windows']])symlinkSync(path.join(root,'src','SchoolMessenger.'+project,'bin','Debug',framework),path.join(installed,folder),'junction');
 const app=path.join(installed,'admin','SchoolMessenger.exe');
 async function run(extra=[],state=path.join(work,'state')){await new Promise((resolve,reject)=>{const child=spawn(app,['--verify-server-manager',...extra],{env:{...env,YY_MANAGER_ROOT:installed,YY_MANAGER_STATE:state,YY_MANAGER_OUTPUT:output},windowsHide:true,stdio:'ignore'});const timeout=setTimeout(()=>reject(Error('Native manager check timed out; see '+output)),process.env.YY_SCREEN_TOUR?20*60000:180000);child.once('error',e=>{clearTimeout(timeout);reject(e)});child.once('exit',code=>{clearTimeout(timeout);code===0?resolve():reject(Error('Native manager failed: '+(existsSync(path.join(output,'server-manager-error.txt'))?readFileSync(path.join(output,'server-manager-error.txt'),'utf8'):'exit '+code)))});});}
-await run();const report=JSON.parse(readFileSync(path.join(output,'server-manager-checks.json'),'utf8'));for(const item of report.checks)console.log('PASS '+item);
+// A server that stops by itself comes back; runs first and in its own state folder.
+await run(['--keep-alive'],path.join(work,'keep-alive-state'));const kept=JSON.parse(readFileSync(path.join(output,'keep-alive-checks.json'),'utf8')).checks;for(const item of kept)console.log('PASS '+item);
+if(process.argv.includes('--keep-alive-only'))process.exit(0);
+await run();const report=JSON.parse(readFileSync(path.join(output,'server-manager-checks.json'),'utf8'));for(const item of report.checks)console.log('PASS '+item);report.checks.push(...kept);
 await run(['--owner-exit']);
 for(const port of [5080]){let stopped=false;for(let n=0;n<60;n++){try{await fetch('http://127.0.0.1:'+port+'/health',{signal:AbortSignal.timeout(400)});}catch{stopped=true;break;}await new Promise(r=>setTimeout(r,250));}assert.ok(stopped,'A managed server survived its owner exit');}
 report.checks.push('managed servers shut down when their manager process exits; no orphaned backend remains');

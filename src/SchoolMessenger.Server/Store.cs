@@ -69,6 +69,10 @@ public sealed class Store : IDisposable
             CREATE INDEX IF NOT EXISTS IX_Messages_Date ON Messages(CreatedAt);
             CREATE TABLE IF NOT EXISTS MessageRecalls(
               MessageId TEXT PRIMARY KEY REFERENCES Messages(Id),RecalledAt INTEGER NOT NULL);
+            -- A teacher took a message out of their own mailbox. The sender and the other recipients keep theirs.
+            CREATE TABLE IF NOT EXISTS MessageDeletions(
+              MessageId TEXT NOT NULL REFERENCES Messages(Id), UserId TEXT NOT NULL REFERENCES Users(Id),
+              DeletedAt INTEGER NOT NULL, PRIMARY KEY(UserId,MessageId)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS Attachments(
               Id TEXT PRIMARY KEY, OwnerId TEXT NOT NULL REFERENCES Users(Id), Name TEXT NOT NULL,
               Size INTEGER NOT NULL, UploadedAt INTEGER NOT NULL,

@@ -19,5 +19,12 @@ Require("회신","2026-11-04","12:00");
 Require("설문지 입력","2026-11-12","10:00");
 Require("상담 일지 등록","2026-11-13","16:30");
 if(found.Any(c=>c.Title.Contains("참고")))throw new Exception("a pointer to an attachment became a task");
-if(TaskCandidates.Candidates("오전 중으로 회신해 주세요.",sent).Single().DueTime is not null)throw new Exception("a time without a date became a deadline");
+// Without a date there is no deadline, so nothing is suggested (a time alone is not a deadline either).
+if(TaskCandidates.Candidates("오전 중으로 회신해 주세요.",sent).Count!=0)throw new Exception("a request without a date became a task");
+// A notice like a real one: "please check" and "contact me if something is wrong" are courtesies; only the dated request stays.
+var notice=TaskCandidates.Candidates("안녕하십니까, 미래교육부 가상교사입니다.\n11월 방과후학교 시수 통계를 전송드리오니 꼭 확인을 부탁드리겠습니다.\n11월 6일까지 반별 출석부를 제출해 주세요.\n혹시나 이상이 있는 경우 연락 부탁드리겠습니다.\n궁금한 점은 금요일까지 문의해 주세요.\n불참하실 경우 내일까지 알려 주세요.",sent);
+if(notice.Count!=1||notice[0].Title!="반별 출석부 제출"||notice[0].DueDate!="2026-11-06")throw new Exception("courtesy requests became tasks: "+string.Join(" / ",notice.Select(c=>c.Title+" "+c.DueDate)));
+// Suggestions saved before this rule are sorted out the same way when the PC opens them.
+if(TaskCandidates.StillSuggested(null,"11월 방과후학교 시수 통계를 전송드리오니 꼭 확인을 부탁드리겠습니다.")||TaskCandidates.StillSuggested("2026-12-02","혹시나 이상이 있으신 경우 연락 부탁드리겠습니다.")||!TaskCandidates.StillSuggested("2026-11-06","11월 6일까지 반별 출석부를 제출해 주세요."))
+    throw new Exception("saved suggestions are not sorted out by the deadline rule");
 Console.WriteLine("ok");

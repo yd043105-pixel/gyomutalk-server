@@ -113,8 +113,8 @@ public sealed class WorkWindow : Window
         var rows = await api.Get<JsonElement[]>($"api/{view}?offset={offset}");
         if (currentView != view) return;
         feedback.Text="";more.Visibility=rows.Length==100?Visibility.Visible:Visibility.Collapsed;
-        // Suggestions come from this PC's copies; they sit after the tasks in progress, as they always have.
-        if(currentView=="todos"&&offset==0)rows=rows.TakeWhile(r=>String(r,"status")=="open").Concat(main.Archive.AllSuggestions().Select(s=>JsonSerializer.SerializeToElement(new{id=s.Id,title=s.Title,dueDate=s.DueDate,dueTime=s.DueTime,status="suggested",revision=0,sourceId=s.MessageId,evidence=s.Evidence,updatedAt=s.CreatedAt}))).Concat(rows.SkipWhile(r=>String(r,"status")=="open")).ToArray();
+        // Suggestions come from this PC's copies.
+        if(currentView=="todos"&&offset==0)rows=ByDeadline(rows,main.Archive.AllSuggestions().Select(s=>JsonSerializer.SerializeToElement(new{id=s.Id,title=s.Title,dueDate=s.DueDate,dueTime=s.DueTime,status="suggested",revision=0,sourceId=s.MessageId,evidence=s.Evidence,updatedAt=s.CreatedAt})));
         rendering = true;
         try { displayedDay=KoreanToday;list.ItemsSource = rows.Select(v => (currentView == "todos" ? Status(v.GetProperty("status").GetString()!) + (String(v,"dueDate") is {Length:>0} due ? " · " + due + (DueTime(v) is { } at ? " " + at : "") : "") : v.GetProperty("ownerName").GetString() + " · " + v.GetProperty("submittedCount").GetInt32() + "/" + v.GetProperty("targetCount").GetInt32() + "명 제출") is var summary && currentView == "todos" ? WithBadge(v, summary) : new WorkRow(v, v.GetProperty("title").GetString()!.ReplaceLineEndings(" "), summary)).ToArray(); list.SelectedItem = list.Items.Cast<WorkRow>().FirstOrDefault(r => r.Value.GetProperty("id").GetString() == previous); }
         finally { rendering = false; }
@@ -310,8 +310,19 @@ public sealed class WorkWindow : Window
         }
         Layout();capture(this,Path.Combine(directory,"submissions-compact.png"));File.WriteAllText(Path.Combine(directory,"submission-layout-checks.json"),JsonSerializer.Serialize(new{checks,realSchoolData=false}));
     }
+    // Suggestions sit among the tasks in progress by D-Day, nearest first (a task before a suggestion with the same deadline); undated tasks
+    // follow and finished ones stay below. The server already sends the tasks in progress first, in this order.
+    static JsonElement[] ByDeadline(JsonElement[] rows,IEnumerable<JsonElement> suggestions)=>
+        rows.TakeWhile(r=>String(r,"status")=="open").Concat(suggestions)
+            .OrderBy(r=>String(r,"dueDate").Length==0).ThenBy(r=>String(r,"dueDate"),StringComparer.Ordinal).ThenBy(r=>DueTime(r) is null).ThenBy(r=>DueTime(r),StringComparer.Ordinal)
+            .Concat(rows.SkipWhile(r=>String(r,"status")=="open")).ToArray();
+    internal string[] ShownTitles()=>list.Items.OfType<WorkRow>().Select(r=>String(r.Value,"title")).ToArray();
     internal async Task Verify()
     {
+        static JsonElement Row(string title,string status,string? due,string? time=null)=>JsonSerializer.SerializeToElement(new{title,status,dueDate=due,dueTime=time});
+        var arranged=ByDeadline([Row("가까운 할 일","open","2026-12-03"),Row("먼 할 일","open","2026-12-20"),Row("기한 없는 할 일","open",null),Row("끝난 일","done","2026-12-01")],
+            [Row("오전 추천","suggested","2026-12-03","12:00"),Row("다음 주 추천","suggested","2026-12-08")]).Select(r=>String(r,"title"));
+        if(string.Join("/",arranged)!="오전 추천/가까운 할 일/다음 주 추천/먼 할 일/기한 없는 할 일/끝난 일")throw new InvalidOperationException("할 일 D-Day순 정렬 실패: "+string.Join("/",arranged));
         var day=new DateOnly(2026,12,31);
         if(Deadline("2027-01-01","open",day)!="2027.01.01 · D-1"||Deadline("2026-12-31","open",day)!="2026.12.31 · D-Day"
            ||Deadline("2026-12-29","open",day)!="2026.12.29 · 기한 지남 2일"||Deadline("","open",day)!="기한 없음"

@@ -62,6 +62,11 @@ public sealed partial class LocalServerWindow
         check(memberRows.Length>=2&&memberRows.All(button=>button.ActualWidth>0&&button.TransformToAncestor(this).Transform(new Point()).X+button.ActualWidth<=ActualWidth-8),
             "the member table stays within the administrator window at its minimum width");
         capture("administrator-members-compact.png",this);Width=1060;Height=780;UpdateLayout();
+        // The selected teacher's panel stays in view, its save button too, while the list is scrolled to its end.
+        var pageScroll=ViewControls<ScrollViewer>(administrationView).First();pageScroll.ScrollToEnd();UpdateLayout();await Task.Delay(150);UpdateLayout();
+        var keep=ViewControls<Button>(administrationView).First(b=>b.Content as string=="변경 저장");var keepAt=keep.TransformToAncestor(this).Transform(new Point()).Y;
+        check(keep.IsVisible&&keepAt>0&&keepAt+keep.ActualHeight<=ActualHeight-8,"the selected member's panel and its save button stay in view while the list is scrolled");
+        capture("administrator-members-scrolled.png",this);pageScroll.ScrollToHome();UpdateLayout();
         await Click(ViewControls<Button>(administrationView).Single(b=>System.Windows.Automation.AutomationProperties.GetName(b)==name+" 계정 설정"));await Wait(()=>ViewControls<TextBlock>(administrationView).Any(t=>t.Text.StartsWith("로그인 이름 "+login,StringComparison.Ordinal)),"교직원 설정을 열지 못했습니다.");
         TextBox Input(string label)=>ViewControls<TextBox>(administrationView).Single(t=>System.Windows.Automation.AutomationProperties.GetName(t)==label);
         Input("부서").Text="수정된 가상 부서";Input("직책").Text="가상부장";foreach(var role in new[]{"학사일정 담당","시간표 담당"})ViewControls<CheckBox>(administrationView).Single(c=>System.Windows.Automation.AutomationProperties.GetName(c)==role).IsChecked=true;await Click(Action("변경 저장"));

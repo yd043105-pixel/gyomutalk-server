@@ -102,7 +102,17 @@ public sealed class MessageArchive(string root,Api api)
     static readonly long SuggestionsFrom=new DateTimeOffset(2026,11,4,0,0,0,TimeSpan.FromHours(9)).ToUnixTimeMilliseconds();
     Dictionary<string,Suggestion[]>? suggestions;
     string SuggestionsPath=>Path.Combine(directory,"suggestions.dpapi");
-    Dictionary<string,Suggestion[]> Book()=>suggestions??=Read<Dictionary<string,Suggestion[]>>(SuggestionsPath)??new();
+    Dictionary<string,Suggestion[]> Book()
+    {
+        if(suggestions is not null)return suggestions;
+        suggestions=Read<Dictionary<string,Suggestion[]>>(SuggestionsPath)??new();
+        // Suggestions saved before only requests with a deadline were suggested are sorted out once, on first use.
+        // The message stays in the book, emptied, so it is not looked through again.
+        var stale=suggestions.Where(p=>p.Value.Any(s=>!TaskCandidates.StillSuggested(s.DueDate,s.Evidence))).Select(p=>p.Key).ToArray();
+        foreach(var message in stale)suggestions[message]=suggestions[message].Where(s=>TaskCandidates.StillSuggested(s.DueDate,s.Evidence)).ToArray();
+        if(stale.Length!=0)try{Write(SuggestionsPath,suggestions);}catch(Exception error)when(error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException){}
+        return suggestions;
+    }
     // Decided suggestions stay as an empty entry so the same message is not suggested twice.
     void Suggest(Detail value)
     {
@@ -128,7 +138,31 @@ public sealed class MessageArchive(string root,Api api)
         details[value.Message.Id]=value;
         Suggest(value);
     }
-    public void Remove(string id){recalled.Add(id);details.Remove(id);File.Delete(FilePath(id));if(Book().Remove(id))Write(SuggestionsPath,Book());}
+    public void Remove(string id)
+    {
+        // A recalled or deleted message takes the pictures shown in its body with it.
+        foreach(var image in SchoolMessenger.Contracts.MessageFormatRules.Images(Load(id)?.Message.Format))if(Guid.TryParseExact(image,"N",out _))File.Delete(Named("picture-",image));
+        recalled.Add(id);details.Remove(id);File.Delete(FilePath(id));if(Book().Remove(id))Write(SuggestionsPath,Book());
+    }
+    // A picture in a message or chat is kept here, locked like the message itself, so it still shows after the server
+    // deletes the attachment (30 days). Pictures over 20MB are not kept and are opened from the attachment instead.
+    public const long PictureLimit=20*1024*1024;
+    public async Task<byte[]?> Picture(string id)
+    {
+        var path=Named("picture-",id);
+        if(File.Exists(path))try{return ProtectedData.Unprotect(await File.ReadAllBytesAsync(path),null,DataProtectionScope.CurrentUser);}catch(CryptographicException){}
+        Directory.CreateDirectory(directory);
+        var download=Path.Combine(directory,"picture-"+id+".download");var temporary=path+".tmp";
+        try
+        {
+            await api.Download(id,download);
+            if(new FileInfo(download).Length>PictureLimit)return null;
+            var bytes=await File.ReadAllBytesAsync(download);
+            await File.WriteAllBytesAsync(temporary,ProtectedData.Protect(bytes,null,DataProtectionScope.CurrentUser));File.Move(temporary,path,true);
+            return bytes;
+        }
+        finally{if(File.Exists(download))File.Delete(download);if(File.Exists(temporary))File.Delete(temporary);}
+    }
     // Each copy is unlocked from disk once and then kept: the mailbox fills up to 100 titles from here on every refresh, and
     // opening and decrypting each file again (with the virus scanner looking at every one) was what made the list stutter.
     readonly Dictionary<string,Detail?> details=new();
@@ -182,7 +216,8 @@ public sealed class MessageArchive(string root,Api api)
             // Each message and each room once: 200 chat lines in one room are one fetch of that room, not 200 (a morning sign-in
             // after a busy evening went past the server's 600 requests a minute).
             var events=changes.GetProperty("events").EnumerateArray().Select(e=>(Kind:e.GetProperty("kind").GetString(),Id:e.GetProperty("resourceId").GetString()!)).ToArray();
-            var gone=events.Where(e=>e.Kind=="MessageRecalled").Select(e=>e.Id).ToHashSet();
+            // Recalled by the sender, or deleted by this teacher on another PC: the copy here goes.
+            var gone=events.Where(e=>e.Kind is "MessageRecalled" or "MessageDeleted").Select(e=>e.Id).ToHashSet();
             var kept=new List<string>();
             foreach(var id in events.Where(e=>e.Kind is "NewMessage" or "SentMessage").Select(e=>e.Id).Distinct().Where(id=>!gone.Contains(id)))if(await Fetch(id))kept.Add(id);
             if(kept.Count>0)await Confirm(kept);

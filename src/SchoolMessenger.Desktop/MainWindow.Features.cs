@@ -36,6 +36,7 @@ public partial class MainWindow
         else if (target == "survey" && Feature("survey")) OpenSurvey();
         else if (target == "timetable") { if (TimetableButton.IsVisible) new TimetableWindow(this, room).Show(); }
         else if (target == "swaps") { if (TimetableButton.IsVisible) new TimetableWindow(this, swapQueue: true).Show(); }
+        else if (target == "read" && room is not null) _ = Run(() => OpenReadMessage(room));
         else OpenMailbox("unread");
     }
     // Everything unread in one number: mail and chat together, without rooms set to silent or the room being read right now.
@@ -239,7 +240,9 @@ public partial class MainWindow
         // Saved here and confirmed to the server within a few seconds of arriving, a burst at once.
         var unsaved = -1; for (var i = 0; i < 60 && unsaved != 0; i++) { unsaved = (await Api!.Get<ChatEntry[]>($"api/chats/{chat.RoomId}/messages")).Length; if (unsaved != 0) await Task.Delay(100); }
         if (unsaved != 0) throw new InvalidOperationException("이 PC가 저장한 채팅을 서버가 다시 내줌");
+        if (!await chat.VerifyPictureLine(SamplePicture())) throw new InvalidOperationException("채팅으로 보낸 사진이 대화 줄에 보이지 않음");
         SavePreview(chat, Path.Combine(directory, "chat-preview.png"));
+        chat.VerifyLook();
         if (Archive.Search("이 문구는 어디에도 없습니다").Any()) throw new InvalidOperationException("메시지 검색 결과 오류");
         var askingFor = (await Api.Send<JsonElement>(HttpMethod.Post, "api/messages", new { clientId = Guid.NewGuid().ToString(), title = "검증", body = "다음 주 수요일까지 명단을 제출해 주세요.", recipientIds = new[] { Api.Session!.User!.Id }, attachmentIds = Array.Empty<string>(), all = false })).GetProperty("id").GetString()!;
         Archive.Save(await Api.Get<Detail>("api/messages/" + askingFor + "?peek=true"));

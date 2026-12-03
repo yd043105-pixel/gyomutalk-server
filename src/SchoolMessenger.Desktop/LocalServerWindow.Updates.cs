@@ -6,12 +6,20 @@ public sealed partial class LocalServerWindow
 {
     readonly List<ServerCard> updateRestart=new();
     internal bool UpdateBusy=>cards.Any(c=>c.Busy)||OwnedWindows.Cast<Window>().Any(w=>w.IsVisible);
-    // unattended: the automatic update, which nobody is there to confirm.
-    internal async Task<bool> PrepareForUpdate(bool unattended=false)
+    // Servers the administrator stopped with 서버 중지 (and has not started since): an update that began because they were
+    // all stopped starts them again afterwards, as one that stopped them itself would.
+    readonly HashSet<ServerCard> stoppedByHand=new();
+    // unattended: the automatic update, which nobody is there to confirm. restartStopped: it began because the
+    // administrator stopped every server, so those come back after it as well.
+    internal async Task<bool> PrepareForUpdate(bool unattended=false,bool restartStopped=false)
     {
-        if(UpdateBusy)return false;
+        if(UpdateBusy)
+        {
+            if(!unattended)Notice.Show(this,"서버를 켜거나 멈추는 중이거나 다른 창이 열려 있어 업데이트를 시작하지 않았습니다. 그 일을 마치고 창을 닫은 뒤 ‘업데이트 확인’에서 다시 시도하세요.","서버 업데이트");
+            return false;
+        }
         if(!unattended&&Notice.Show(this,"서버를 정상 중지하고 전체 백업을 완료한 뒤 업데이트합니다. 연결된 사용자의 서비스가 잠시 중단됩니다. 진행할까요?","서버 업데이트",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return false;
-        updateRestart.Clear();updateRestart.AddRange(cards.Where(c=>c.Host.Running));
+        updateRestart.Clear();updateRestart.AddRange(cards.Where(c=>c.Host.Running||restartStopped&&stoppedByHand.Contains(c)));
         foreach(var card in cards)card.Busy=true;Refresh();
         try
         {

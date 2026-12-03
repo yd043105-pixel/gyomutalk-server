@@ -27,10 +27,16 @@ public partial class MailboxWindow : Window
         MessageList.ItemsSource = messages;
         Title = person is null ? "교무톡 · 메시지함" : person.Name + " · 주고받은 메시지";
         BoxTitle.Text = person is null ? "메시지함" : person.Name + " 관련 메시지"; UpdateTabs(); UpdateMailboxLayout(false);
-        Loaded += async (_, _) => await Reload();
+        // The list width the teacher dragged to last time; a narrower window gives the message its 340 first.
+        ListColumn.Width = new GridLength(Math.Max(ListColumn.MinWidth, main.MailboxListWidth));
+        SizeChanged += (_, _) => FitList();
+        Loaded += async (_, _) => { await Reload(); listed.TrySetResult(); };
         Closed += (_, _) => ResetTaskPrompt();
     }
     public Task Reload() => Run(() => Refresh());
+    // Done once the list first came in: a message opened from a notice waits for it, or the list would stay empty.
+    readonly TaskCompletionSource listed = new();
+    public Task Listed => listed.Task;
     public Task ShowMessage(string id) => Run(() => OpenDetail(id));
     async Task Refresh(bool more = false)
     {
@@ -144,7 +150,8 @@ public partial class MailboxWindow : Window
         DetailMeta.Text = $"{detail.Message.SenderName}   ·   {DateTimeOffset.FromUnixTimeMilliseconds(detail.Message.CreatedAt).ToLocalTime():yyyy.MM.dd HH:mm}   ·   수신 {detail.Recipients.Length}명";
         DetailAvatar.Content = Avatar.Create(detail.Message.SenderName, 32);
         ReceiptPillText.Text = $"{detail.Recipients.Count(r => r.ReadAt is not null)}/{detail.Recipients.Length}명 확인";
-        DetailBody.SetFormattedText(detail.Message.Body, detail.Message.Format);
+        var carried = detail.Attachments.Select(a => a.Id).ToHashSet();
+        DetailBody.SetFormattedText(detail.Message.Body, detail.Message.Format, image => carried.Contains(image) ? () => MessagePictures.Load(main, image) : null);
         RecallButton.Visibility=detail.Message.SenderId==Api.Session!.User!.Id?Visibility.Visible:Visibility.Collapsed;
         RecallButton.IsEnabled=detail.Recipients.Any(r=>r.ReadAt is null);
         RecallButton.ToolTip="안 읽은 수신자가 한 명 이상 남아 있으면 회수할 수 있습니다.";
@@ -195,7 +202,7 @@ public partial class MailboxWindow : Window
         SearchTools.MaxWidth = empty ? 440 : double.PositiveInfinity;
         SearchTools.HorizontalAlignment = empty ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
         if (empty) SearchTools.Width = 390; else SearchTools.ClearValue(WidthProperty);
-        MessageList.Visibility = ListFooter.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        MessageList.Visibility = ListFooter.Visibility = ListSplitter.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
         Grid.SetRow(ReaderPane, empty ? 1 : 0);
         Grid.SetColumn(ReaderPane, empty ? 0 : 1);
         Grid.SetColumnSpan(ReaderPane, empty ? 2 : 1);
@@ -210,6 +217,17 @@ public partial class MailboxWindow : Window
         };
         MailboxEmptyDescription.Text = !empty ? "본문과 첨부파일을 확인할 수 있습니다." : filtered
             ? "검색어나 날짜 범위를 바꿔 보세요." : "메시지가 생기면 여기에서 확인할 수 있습니다.";
+    }
+    void FitList()
+    {
+        var room = ActualWidth - 340 - 24;
+        if (room > ListColumn.MinWidth && ListColumn.ActualWidth > room) ListColumn.Width = new GridLength(room);
+    }
+    void ListResized(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e) => KeepListWidth();
+    internal void KeepListWidth()
+    {
+        main.MailboxListWidth = Math.Round(ListColumn.ActualWidth);
+        try { main.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
     async void NewMessage(object sender, RoutedEventArgs e) => await main.WriteMessage();
     async void RefreshClick(object sender, RoutedEventArgs e) => await Run(() => Refresh());
@@ -234,6 +252,31 @@ public partial class MailboxWindow : Window
         if(detail.SubmissionRequest)prompt+="\n연결된 파일 제출 요청도 종료됩니다.";
         if(Notice.Show(this,prompt,"메시지 회수",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
         await Run(async()=>{await Api.Send<JsonElement>(HttpMethod.Post,$"api/messages/{id}/recall");main.Archive.Remove(id);detail=null;DetailBody.Text="";DetailPanel.Visibility=Visibility.Collapsed;EmptyHint.Visibility=Visibility.Visible;await Refresh();Notify("메시지를 회수했습니다.");});
+    }
+    // Deleting takes the message out of this teacher's mailbox on every PC, with this PC's copy and its pictures.
+    // The sender and the other recipients keep theirs; an unread message stays unread for the sender.
+    async void DeleteMessage(object sender, RoutedEventArgs e) { if (detail is not null) await Run(() => Delete(detail.Message.Id, true)); }
+    async void ListKeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Delete && MessageList.SelectedItem is MessageItem row) { e.Handled = true; await Run(() => Delete(row.Id, true)); } }
+    MessageItem? menuRow;
+    void KeepSelection(object sender, MouseButtonEventArgs e) => e.Handled = true;
+    void RowMenu(object sender, ContextMenuEventArgs e)
+    {
+        menuRow = (ItemsControl.ContainerFromElement(MessageList, (DependencyObject)e.OriginalSource) as ListBoxItem)?.DataContext as MessageItem;
+        if (menuRow is null) e.Handled = true;
+    }
+    async void DeleteFromMenu(object sender, RoutedEventArgs e) { if (menuRow is { } row) await Run(() => Delete(row.Id, true)); }
+    internal async Task Delete(string id, bool ask)
+    {
+        if (Api is null) return;
+        var mine = all.FirstOrDefault(m => m.Id == id)?.SenderId == Api.Session!.User!.Id;
+        var prompt = "이 메시지를 내 메시지함에서 삭제할까요?\n\n이 PC와 내 다른 PC에서 모두 지워지고 되돌릴 수 없습니다. " + (mine ? "받은 사람들의 메시지함에서는 지워지지 않습니다. 받은 사람에게서도 없애려면 ‘메시지 회수’를 쓰세요." : "보낸 사람과 다른 받는 사람의 메시지함은 그대로입니다.");
+        if (ask && Notice.Show(this, prompt, "메시지 삭제", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+        await Api.Send<JsonElement>(HttpMethod.Post, $"api/messages/{id}/delete");
+        main.Archive.Remove(id); all.RemoveAll(m => m.Id == id);
+        if (detail?.Message.Id == id) { detail = null; ResetTaskPrompt(); DetailBody.Text = ""; DetailPanel.Visibility = Visibility.Collapsed; EmptyHint.Visibility = Visibility.Visible; }
+        Render(detail?.Message.Id); UpdateMailboxLayout(all.Count == 0); ListHint.Text = $"{all.Count}개 표시 · 한 번에 100개 조회";
+        await main.UpdateUnread();
+        Notify("메시지를 삭제했습니다.");
     }
     internal async Task VerifyRecallState()
     {

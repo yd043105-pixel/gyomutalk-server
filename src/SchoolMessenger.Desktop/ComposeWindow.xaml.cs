@@ -21,6 +21,7 @@ public partial class ComposeWindow : Window
     readonly string legacyDraftPath;
     Pending? pending;
     bool sending, sent;
+    internal bool Sent => sent;
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public ComposeWindow(MainWindow main, Person[] people, string? recipient, string? title, string[]? selectedIds = null)
     {
@@ -30,7 +31,8 @@ public partial class ComposeWindow : Window
         InitializeEditor(); InitializeAi(); InitializeRecipientInput();
         // Ctrl+Enter sends from anywhere in the window, as the 보내기 button does.
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control && SendButton.IsEnabled) { e.Handled = true; Send(SendButton, new RoutedEventArgs()); } };
-        PreviewKeyDown += async (_, e) => { if (!ClipboardFiles.IsPaste(e) || pending is not null || sending) return; var paths = ClipboardFiles.Take(); if (paths.Length == 0) return; e.Handled = true; await AddPaths(paths); };
+        PreviewKeyDown += async (_, e) => { if (!ClipboardFiles.IsPaste(e) || pending is not null || sending) return; var paths = ClipboardFiles.Take(); if (paths.Length == 0) return; e.Handled = true; if (paths is [var picture] && ClipboardFiles.Pasted(picture)) await AddPicture(picture); else await AddPaths(paths); };
+        BodyBox.PicturePasted += async picture => await AddPicture(picture);
         SubmissionDate.SelectedDate = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(9)).Date.AddDays(7);
         // Collected files are handed in through the task list, so the option goes with that menu.
         if (!main.Feature("tasks") && CollectFiles.Parent is FrameworkElement collect) collect.Visibility = Visibility.Collapsed;
@@ -43,7 +45,8 @@ public partial class ComposeWindow : Window
         Department.ItemsSource = new[] { "선택 안 함" }.Concat(people.Select(p => p.Department).Distinct().Order()).ToArray();
         Department.SelectedIndex = 0;
         SendAll.Visibility = main.Api.Session.User.IsAdmin || main.Api.Session.User.CanBroadcast ? Visibility.Visible : Visibility.Collapsed;
-        FilesList.ItemsSource = files; TitleBox.Text = title ?? "";UpdateAttachmentHint(main.Api);
+        // Pictures in the text are attachments too (they count toward the limits) but show in the text, not as chips.
+        FilesList.ItemsSource = new System.Windows.Data.ListCollectionView(files) { Filter = file => !((SourceFile)file).Inline }; TitleBox.Text = title ?? "";UpdateAttachmentHint(main.Api);
         MigrateLegacyDraft(); UpdateDraftCount();
         foreach(var person in people)if(SendAll.IsChecked==true||Department.SelectedIndex>0&&person.Department==(string)Department.SelectedItem)person.Selected=true;
         Department.SelectedIndex=0;SendAll.IsChecked=false;RefreshRecipients();
@@ -64,7 +67,14 @@ public partial class ComposeWindow : Window
     }
     void UpdateAttachmentHint(Api api)
     {var limit=AttachmentLimits.Label(api.AttachmentLimit);AttachmentHint.Text=$"파일당·합계 {limit} · 최대 10개 · 파일 또는 폴더 끌어놓기 (폴더는 ZIP)";}
-    async Task AddPaths(string[] paths)
+    // A pasted picture goes into the text at the cursor; it is sent as an attachment of the message.
+    async Task AddPicture(string path)
+    {
+        var before = files.Count;
+        await AddPaths([path], inline: true);
+        if (files.Count > before) BodyBox.InsertPicture(path);
+    }
+    async Task AddPaths(string[] paths, bool inline = false)
     {
         if (pending is not null || sending || main.Api is not { } api) return;
         try
@@ -76,7 +86,7 @@ public partial class ComposeWindow : Window
             {
                 var folder=Directory.Exists(path);
                 if ((!folder&&!File.Exists(path)) || files.Any(f => StringComparer.OrdinalIgnoreCase.Equals(f.Path,path))) continue;
-                var file=new SourceFile(path,folder);
+                var file=new SourceFile(path,folder,inline);
                 if ((!folder&&file.KnownSize<=0)||files.Count>=10||files.Sum(f=>f.KnownSize)+file.KnownSize>api.AttachmentLimit)
                 { Feedback.Text=$"파일당·합계 {AttachmentLimits.Label(api.AttachmentLimit)}, 최대 10개입니다.";break; }
                 files.Add(file);
@@ -142,10 +152,13 @@ public partial class ComposeWindow : Window
         {
             if (pending is null)
             {
+                // A picture deleted from the text is not sent.
+                var shown = BodyBox.PicturePaths;
+                foreach (var unused in files.Where(f => f.Inline && !shown.Contains(f.Path)).ToArray()) await TakeBack(unused);
                 // An older server must not silently interpret a scheduled request as immediate delivery.
                 if(schedule is not null)await api.Get<JsonElement[]>("api/messages/scheduled");
                 await UploadAttachments(api);
-                pending = new Pending(Guid.NewGuid().ToString(), TitleBox.Text.Trim(), BodyBox.Text, people.Where(p => p.Selected).Select(p => p.Id).ToArray(), uploaded.Select(f => f!.Id).ToArray(), SendAll.IsChecked == true, Department.SelectedIndex > 0 ? (string)Department.SelectedItem : null, Deadline(),schedule,BodyBox.Formatting);
+                pending = new Pending(Guid.NewGuid().ToString(), TitleBox.Text.Trim(), BodyBox.Text, people.Where(p => p.Selected).Select(p => p.Id).ToArray(), uploaded.Select(f => f!.Id).ToArray(), SendAll.IsChecked == true, Department.SelectedIndex > 0 ? (string)Department.SelectedItem : null, Deadline(),schedule,Uploaded(BodyBox.Formatting));
                 SaveDraft();
             }
             Feedback.Text = "서버 저장 확인 중…";
@@ -192,6 +205,10 @@ public partial class ComposeWindow : Window
             if(bytes>api.AttachmentLimit)throw new IOException($"첨부 합계는 {AttachmentLimits.Label(api.AttachmentLimit)}까지입니다.");
         }
     }
+    // The pictures in the text name the attachments they were uploaded as, so readers know which picture goes where.
+    MessageFormat Uploaded(MessageFormat format) => new(format.Runs.Select(run => run.Image is { } path
+        ? run with { Image = files.Select((file, i) => (file, i)).Where(x => x.file.Inline && StringComparer.OrdinalIgnoreCase.Equals(x.file.Path, path) && x.i < uploaded.Count).Select(x => uploaded[x.i]?.Id).FirstOrDefault() }
+        : run).ToArray());
     long? Deadline() => CollectFiles.IsChecked == true && SubmissionDate.SelectedDate is { } day ? new DateTimeOffset(DateTime.SpecifyKind(day.Date.AddDays(1).AddSeconds(-1), DateTimeKind.Unspecified), TimeSpan.FromHours(9)).ToUnixTimeMilliseconds() : null;
     void SaveDraftClick(object sender,RoutedEventArgs e)
     {try{if(string.IsNullOrWhiteSpace(TitleBox.Text)&&string.IsNullOrWhiteSpace(BodyBox.Text)&&files.Count==0){Feedback.Text="임시저장할 내용을 입력하세요.";return;}SaveDraft();Feedback.Text="임시저장했습니다. 임시저장 목록에서 다시 열 수 있습니다.";}catch(Exception error){Feedback.Text=error.Message;}}
@@ -222,7 +239,7 @@ public partial class ComposeWindow : Window
         Department.SelectedIndex=0;SendAll.IsChecked=false;RefreshRecipients();
     }
 }
-record SourceFile(string Path,bool IsFolder=false)
+record SourceFile(string Path,bool IsFolder=false,bool Inline=false)
 {
     [System.Text.Json.Serialization.JsonIgnore] public Attachment? Uploaded { get; set; }
     public string Description => System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(Path));

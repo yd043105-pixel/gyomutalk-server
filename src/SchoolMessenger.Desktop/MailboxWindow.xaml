@@ -8,7 +8,7 @@
    </StackPanel>
   </Border>
   <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="16,6"><DockPanel><TextBlock x:Name="StatusLabel" DockPanel.Dock="Right" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" TextAlignment="Right" FontSize="11" MaxWidth="460" Margin="16,0,0,0"/><TextBlock x:Name="ConnectionLabel" FontSize="11" Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis"/></DockPanel></Border>
-  <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="330" MinWidth="250"/><ColumnDefinition/></Grid.ColumnDefinitions>
+  <Grid><Grid.ColumnDefinitions><ColumnDefinition x:Name="ListColumn" Width="330" MinWidth="250"/><ColumnDefinition MinWidth="340"/></Grid.ColumnDefinitions>
    <Grid.RowDefinitions><RowDefinition x:Name="ListRow"/><RowDefinition x:Name="EmptyRow" Height="0"/></Grid.RowDefinitions>
    <Border x:Name="ListPane" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0" Padding="12">
     <DockPanel>
@@ -19,7 +19,9 @@
       <Grid Margin="0,6,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><DatePicker x:Name="FromDate" ToolTip="시작 날짜" FontSize="12" Margin="0,0,3,0"/><DatePicker x:Name="ToDate" Grid.Column="1" ToolTip="종료 날짜" FontSize="12" Margin="3,0,6,0"/><Button Grid.Column="2" Click="RefreshClick" ToolTip="검색 · 새로고침" AutomationProperties.Name="검색 · 새로고침" Width="34" Padding="0" HorizontalContentAlignment="Center"><Path Data="{StaticResource RefreshIcon}" Style="{StaticResource Glyph}" Width="15" Height="15"/></Button></Grid>
      </StackPanel>
      <StackPanel x:Name="ListFooter" DockPanel.Dock="Bottom" Margin="2,8,2,0"><TextBlock x:Name="ListHint" Foreground="{DynamicResource Muted}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6"/><Button x:Name="MoreMessages" Content="이전 메시지 더 보기" Click="LoadMore" Style="{StaticResource SubtleButton}"/></StackPanel>
-     <ListBox x:Name="MessageList" Background="Transparent" SelectionChanged="SelectMessage" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+     <ListBox x:Name="MessageList" Background="Transparent" SelectionChanged="SelectMessage" KeyDown="ListKeyDown" PreviewMouseRightButtonDown="KeepSelection" ContextMenuOpening="RowMenu" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+      <!-- Right-click deletes a row without opening it, so an unread message stays unread for its sender. -->
+      <ListBox.ContextMenu><ContextMenu><MenuItem Header="삭제" Foreground="{DynamicResource Danger}" Click="DeleteFromMenu" AutomationProperties.Name="메시지 삭제"><MenuItem.Icon><Path Data="{StaticResource CloseIcon}" Stroke="{DynamicResource Danger}" StrokeThickness="1.5" Stretch="Uniform" Width="12" Height="12" Margin="1.5"/></MenuItem.Icon></MenuItem></ContextMenu></ListBox.ContextMenu>
       <ListBox.ItemTemplate><DataTemplate><Grid Margin="{Binding Indent}"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
        <Border Width="36" Height="36" CornerRadius="18" Background="{Binding AvatarBack}" VerticalAlignment="Top" Margin="0,2,12,0"><TextBlock Text="{Binding Initial}" Foreground="{Binding AvatarInk}" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
        <StackPanel Grid.Column="1">
@@ -44,14 +46,16 @@
       
       <Border Background="{DynamicResource Pale}" CornerRadius="10" Padding="16">
        <StackPanel>
-        <TextBlock x:Name="TaskPromptTitle" Text="할 일에 추가할까요?" FontWeight="Bold" FontSize="14" TextWrapping="Wrap"/>
-        <TextBlock Text="내용과 기한을 확인하고 추가할 항목을 선택하세요." Foreground="{DynamicResource Muted}" FontSize="11" TextWrapping="Wrap" Margin="0,5,0,10"/>
+        <!-- The buttons sit beside the count, so a short window that cuts the card still shows what to do. -->
+        <DockPanel Margin="0,0,0,8">
+         <WrapPanel x:Name="TaskPromptActions" DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Top">
+          <Button x:Name="AddSuggestedTasks" Content="추가하기" Style="{StaticResource PrimaryButton}" Click="AddTasks" Margin="0,0,8,0"/>
+          <Button Content="추가 안 함" Click="DismissTasks"/>
+         </WrapPanel>
+         <TextBlock x:Name="TaskPromptTitle" Text="할 일에 추가할까요?" FontWeight="Bold" FontSize="14" TextWrapping="Wrap" VerticalAlignment="Center"/>
+        </DockPanel>
         <ScrollViewer MaxHeight="190" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="TaskCandidateList"/></ScrollViewer>
-        <WrapPanel x:Name="TaskPromptActions" Margin="0,10,0,0">
-         <Button x:Name="AddSuggestedTasks" Content="추가하기" Style="{StaticResource PrimaryButton}" Click="AddTasks" Margin="0,0,8,4"/>
-         <Button Content="추가 안 함" Click="DismissTasks" Margin="0,0,0,4"/>
-        </WrapPanel>
-        <TextBlock x:Name="TaskPromptFeedback" Foreground="{DynamicResource Muted}" FontSize="11" TextWrapping="Wrap"/>
+        <TextBlock x:Name="TaskPromptFeedback" Foreground="{DynamicResource Muted}" FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"/>
        </StackPanel>
       </Border>
      </StackPanel>
@@ -71,9 +75,11 @@
      </DockPanel>
     </Border>
     <Border Grid.Row="2" Padding="0,10,0,0" Margin="0,8,0,0" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Visibility="{Binding Visibility, ElementName=DetailPanel}">
-     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button Content="전달" Click="Forward" Margin="0,0,8,0" IsEnabled="{Binding IsVisible, ElementName=DetailPanel}"/><Button x:Name="ReplyButton" Content="답장" Click="Reply" Style="{StaticResource PrimaryButton}"  IsEnabled="{Binding IsVisible, ElementName=DetailPanel}"/></StackPanel>
+     <DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button Content="전달" Click="Forward" Margin="0,0,8,0" IsEnabled="{Binding IsVisible, ElementName=DetailPanel}"/><Button x:Name="ReplyButton" Content="답장" Click="Reply" Style="{StaticResource PrimaryButton}"  IsEnabled="{Binding IsVisible, ElementName=DetailPanel}"/></StackPanel><Button x:Name="DeleteButton" Content="삭제" Click="DeleteMessage" Style="{StaticResource DangerButton}" HorizontalAlignment="Left" ToolTip="내 메시지함에서 지웁니다 (Delete 키)" AutomationProperties.Name="메시지 삭제" IsEnabled="{Binding IsVisible, ElementName=DetailPanel}"/></DockPanel>
     </Border>
    </Grid>
+   <!-- The border between the list and the message can be dragged; the list keeps 250 and the message 340 at least. -->
+   <GridSplitter x:Name="ListSplitter" Grid.Column="0" Width="8" Margin="0,0,-4,0" HorizontalAlignment="Right" VerticalAlignment="Stretch" ResizeBehavior="CurrentAndNext" Background="Transparent" Cursor="SizeWE" Focusable="False" Panel.ZIndex="1" ToolTip="끌어서 목록 너비 조절" DragCompleted="ListResized"/>
   </Grid>
  </DockPanel>
 </Window>

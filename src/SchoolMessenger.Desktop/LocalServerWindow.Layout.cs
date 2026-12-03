@@ -107,6 +107,7 @@ public sealed partial class LocalServerWindow
         card.StatusBadge.Child=badgeRow;card.StatusBadge.Padding=new Thickness(8,3,8,3);card.StatusBadge.CornerRadius=new CornerRadius(11);card.StatusBadge.VerticalAlignment=VerticalAlignment.Center;line.Children.Add(card.StatusBadge);
         card.Summary.Margin=new Thickness(10,0,0,0);card.Summary.VerticalAlignment=VerticalAlignment.Center;line.Children.Add(card.Summary);status.Children.Add(line);
         card.Address.Margin=new Thickness(0,12,0,0);card.Address.SetResourceReference(TextBlock.ForegroundProperty,"Muted");status.Children.Add(card.Address);
+        card.Event.Margin=new Thickness(0,10,0,0);card.Event.FontWeight=FontWeights.SemiBold;card.Event.Visibility=Visibility.Collapsed;status.Children.Add(card.Event);
         foreach(var _ in Enumerable.Range(0,3))card.ConnectionPanel.ColumnDefinitions.Add(new ColumnDefinition());card.ConnectionPanel.Margin=new Thickness(0,16,0,0);
         StackPanel Column(int index,string title,TextBlock value,string note,Func<string>? copy)
         {

@@ -41,6 +41,12 @@ public sealed partial class LocalServerWindow
             await Start(card);
             Check(card.Host.Running&&card.Fingerprint.Length==64,"the server starts in production mode with a generated certificate");
             Check(CertificatePins.ValidateFingerprint(new Uri(address+"/"),card.Fingerprint),"the administrator program trusts the certificate it generated for its own sign-in");
+            // Opening the administrator pages signs in with this PC's key at once: 127.0.0.1, not localhost, which costs about
+            // 2 seconds per connection against a server that listens on IPv4 only.
+            var opening=System.Diagnostics.Stopwatch.StartNew();await OpenAdministration("members","office");
+            for(var i=0;i<100&&!adminSessions.ContainsKey("office");i++)await Task.Delay(50);
+            Check(adminSessions.TryGetValue("office",out var own)&&own.Address.Host=="127.0.0.1"&&opening.ElapsedMilliseconds<1500,$"the administrator pages of this PC's server open without a sign-in wait ({opening.ElapsedMilliseconds} ms)");
+            await SignOutAdministrators();
             CertificatePins.UseFolder(Path.Combine(directory,"teacher-pc")); // from here on, act as a teacher PC that has never connected
             async Task<bool> Ready(){using var http=new HttpClient(CertificatePins.Handler(new Uri(address+"/"),new HttpClientHandler())){Timeout=TimeSpan.FromSeconds(2)};for(var i=0;i<80;i++){try{if((await http.GetAsync(address+"/health")).IsSuccessStatusCode)return true;}catch(HttpRequestException){}catch(TaskCanceledException){}await Task.Delay(250);}return false;}
             Check(!await Ready()&&CertificatePins.Pending(address)==card.Fingerprint,"an unconfirmed school certificate is refused and offered for code comparison");

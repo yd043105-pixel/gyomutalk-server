@@ -11,11 +11,29 @@ public static class MessageRecall
         if(find.ExecuteScalar() is not string sender)return false;
         if(!markRead)return true;
         using var mark=Store.Command(connection,"UPDATE Recipients SET ReadAt=$now WHERE MessageId=$id AND UserId=$user AND ReadAt IS NULL",tx,("$now",Maintenance.Now),("$id",id),("$user",user));
-        if(mark.ExecuteNonQuery()>0)MessageDelivery.Enqueue(connection,tx,"read:"+id+":"+user,sender,"ReadChanged",id,Maintenance.Now);
+        if(mark.ExecuteNonQuery()>0)
+        {
+            MessageDelivery.Enqueue(connection,tx,"read:"+id+":"+user,sender,"ReadChanged",id,Maintenance.Now);
+            // Who read it, for the sender's notice. ReadChanged stays as it was for programs that only refresh their lists.
+            if(sender!=user)MessageDelivery.Enqueue(connection,tx,"read-notice:"+id+":"+user,sender,"MessageRead",id+":"+user,Maintenance.Now);
+        }
         return true;
     }
     public static void Map(RouteGroupBuilder api,Store store)
     {
+        // Deleting takes a message out of this teacher's own mailbox on every PC. It is not a recall: the sender and the
+        // other recipients keep it, and an unread message stays unread for the sender.
+        api.MapPost("/messages/{id}/delete",IResult(string id,HttpContext context)=>
+        {
+            var user=context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value;
+            using var connection=store.Open();using var tx=connection.BeginTransaction();
+            using var mine=Store.Command(connection,"SELECT 1 FROM Messages m WHERE m.Id=$id AND NOT EXISTS(SELECT 1 FROM ChatEntries WHERE MessageId=$id) AND (m.SenderId=$user OR EXISTS(SELECT 1 FROM Recipients WHERE MessageId=$id AND UserId=$user))",tx,("$id",id),("$user",user));
+            if(mine.ExecuteScalar() is null)return Results.NotFound();
+            using var delete=Store.Command(connection,"INSERT OR IGNORE INTO MessageDeletions(MessageId,UserId,DeletedAt) VALUES($id,$user,$now)",tx,("$id",id),("$user",user),("$now",Maintenance.Now));
+            delete.ExecuteNonQuery();
+            MessageDelivery.Enqueue(connection,tx,"delete:"+id+":"+user,user,"MessageDeleted",id,Maintenance.Now);
+            tx.Commit();return Results.Ok(new{deleted=true});
+        });
         api.MapPost("/messages/{id}/recall",IResult(string id,HttpContext context)=>
         {
             var user=context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value;

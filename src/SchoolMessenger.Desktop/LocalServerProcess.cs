@@ -20,6 +20,11 @@ internal sealed class LocalServerProcess(string root,string service)
     public string Executable=>Path.Combine(root,"server","SchoolMessenger.Server.exe");
     public bool Installed=>service=="office"&&File.Exists(Executable);
     public bool Running=>child is not null&&!child.HasExited;
+    // Started here and not stopped on purpose since: a server that is wanted but no longer running stopped by itself.
+    public bool Wanted{get;private set;}
+    public void GiveUp()=>Wanted=false;
+    // Verification only: ends the server the way a crash would, without the stop signal.
+    internal void Crash(){if(Running)child!.Kill(true);}
     public string Output{get{lock(output)return string.Join("\n",output);}}
     public void WriteOutput(string? text){if(string.IsNullOrWhiteSpace(text))return;lock(output){output.Enqueue(text.Length>600?text[..600]:text);while(output.Count>25)output.Dequeue();}}
     static string PowerShell=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"System32","WindowsPowerShell","v1.0","powershell.exe");
@@ -98,7 +103,7 @@ internal sealed class LocalServerProcess(string root,string service)
         using(var parent=Process.GetCurrentProcess()){start.Environment["YY_MANAGED_PARENT_PID"]=parent.Id.ToString();start.Environment["YY_MANAGED_PARENT_START"]=parent.StartTime.ToUniversalTime().Ticks.ToString();}
         start.Environment["YY_MANAGED_STOP_EVENT"]=name;
         var process=new Process{StartInfo=start};process.OutputDataReceived+=(_,e)=>WriteOutput(e.Data);process.ErrorDataReceived+=(_,e)=>WriteOutput(e.Data);
-        try{if(!process.Start())throw new InvalidOperationException("서버 프로세스를 시작하지 못했습니다.");child=process;production=productionMode;process.BeginOutputReadLine();process.BeginErrorReadLine();}
+        try{if(!process.Start())throw new InvalidOperationException("서버 프로세스를 시작하지 못했습니다.");child=process;production=productionMode;Wanted=true;process.BeginOutputReadLine();process.BeginErrorReadLine();}
         catch{child=null;process.Dispose();signal.Dispose();signal=null;throw;}
         finally{start.Environment.Remove("School__AdminPassword");start.Environment.Remove("Portal__AdminPassword");start.Environment.Remove("Portal__BridgeKey");start.Environment.Remove("Announcements__BridgeKey");}
     }
@@ -113,6 +118,7 @@ internal sealed class LocalServerProcess(string root,string service)
     }
     public async Task Stop()
     {
+        Wanted=false;
         if(!Running)return;if(production)EnsureNoScheduledOwner(service);signal!.Set();
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(35));
         try{await child!.WaitForExitAsync(timeout.Token);child.WaitForExit();}
