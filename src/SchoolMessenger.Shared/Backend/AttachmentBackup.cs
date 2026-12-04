@@ -3,6 +3,9 @@ using Microsoft.Data.Sqlite;
 
 namespace SchoolMessenger.Shared;
 
+// Every other attachment has been copied when this is thrown.
+public sealed class MissingAttachmentException(int count) : IOException($"첨부 원본이 없거나 달라진 파일 {count}개를 백업하지 못했습니다. 나머지는 백업했습니다.");
+
 // One managed copy per immutable attachment; snapshots must not extend its original expiry.
 public static class AttachmentBackup
 {
@@ -59,11 +62,12 @@ public static class AttachmentBackup
     {
         var folder = Path.Combine(Path.GetFullPath(backup), "attachments");
         Plain(Path.Combine(folder, "check")); Directory.CreateDirectory(folder); Prune(db, backup, portal);
+        var missing = 0;
         foreach (var (id, expiry) in Active(db, portal))
         {
             var source = FilePath(files, id); var target = FilePath(folder, id); var temporary = FilePath(folder, id, ".tmp");
             var metadataTemporary = FilePath(folder, id, ".json.tmp");
-            if (!StoredFiles.Ready(db, portal ? "portal" : "office", id, source)) throw new IOException("첨부 원본 무결성 확인 실패");
+            if (!StoredFiles.Ready(db, portal ? "portal" : "office", id, source)) { missing++; continue; } // An earlier good copy stays as it is.
             var hash = StoredFiles.Hash(source);
             try
             {
@@ -76,6 +80,7 @@ public static class AttachmentBackup
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); if (File.Exists(metadataTemporary)) File.Delete(metadataTemporary); }
         }
+        if (missing > 0) throw new MissingAttachmentException(missing);
     }
     public static int Restore(SqliteConnection db, string files, string backup, bool portal)
     {

@@ -57,6 +57,8 @@ jobs:
         run: |
           dotnet run --project tests/PcOnlyChecks -p:RestoreLockedMode=true
           if ($LASTEXITCODE -ne 0) { throw 'PC data retirement failed' }
+          dotnet run --project tests/TableChecks -p:RestoreLockedMode=true
+          if ($LASTEXITCODE -ne 0) { throw 'Message table checks failed' }
           node tests/window-order.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Window lifecycle failed' }
       - name: Build server administrator installer

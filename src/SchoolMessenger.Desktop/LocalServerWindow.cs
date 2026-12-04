@@ -53,6 +53,7 @@ public sealed partial class LocalServerWindow:Window
         public CheckBox Auto=new(){Content="관리 프로그램을 열면 이 서버도 자동 시작",Margin=new Thickness(0,8,0,8)};
         public Button Start=new(){Content="서버 시작"},Stop=new(){Content="서버 중지"},Admin=new(){Content="관리자 기능 열기"};
         public bool Busy;
+        public string Doing="";
         // Dashboard pieces from the administrator design: status badge, connection columns, checklist card and the not-installed state.
         public Border StatusBadge=new(),StatusCard=new(),Empty=new(),ChecklistCard=new(),SettingsCard=new(),ChecklistBadge=AdminUi.Badge("","Neutral",false);
         public TextBlock Summary=AdminUi.Label(""),AddressValue=new(),SchoolValue=AdminUi.Heading(""),SchoolNote=AdminUi.Label(""),EmptyNote=AdminUi.Label("","Muted",14);
@@ -92,7 +93,7 @@ public sealed partial class LocalServerWindow:Window
             var trial=c.Mode.SelectedIndex==0;var simple=Simple(c);var running=c.Host.Running;var available=c.Host.Installed&&c.Activated;
             c.Controls.Visibility=available?Visibility.Visible:Visibility.Collapsed;
             c.Activate.Visibility=c.Host.Installed&&!c.Activated?Visibility.Visible:Visibility.Collapsed;
-            c.Status.Text=!available?"미설치":c.Busy?"처리 중…":running?"실행 중":"중지됨";
+            c.Status.Text=!available?"미설치":c.Busy?c.Host.Stopping?"멈추는 중…":c.Doing.Length>0?c.Doing:"처리 중…":running?"실행 중":"중지됨";
             c.Event.Visibility=c.Event.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
             c.NavigationStatus.Text=c.Status.Text;c.Status.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty,running?"Blue":"Muted");
             c.TrialFields.Visibility=trial?Visibility.Visible:Visibility.Collapsed;c.ProductionFields.Visibility=c.Mode.SelectedIndex==1?Visibility.Visible:Visibility.Collapsed;c.SimpleFields.Visibility=simple?Visibility.Visible:Visibility.Collapsed;
@@ -138,6 +139,7 @@ public sealed partial class LocalServerWindow:Window
         {
             foreach(var c in cards.Where(c=>c.Host.Wanted&&!c.Host.Running&&!c.Busy).ToArray())
             {
+                var late=c.Host.StoppedLate;
                 var now=DateTime.Now;if(!restarts.TryGetValue(c,out var recent))restarts[c]=recent=new();
                 recent.RemoveAll(t=>now-t>TimeSpan.FromMinutes(10));
                 // This is the third stop within ten minutes (two restarts already): wait for the administrator, and count afresh after.
@@ -150,7 +152,7 @@ public sealed partial class LocalServerWindow:Window
                 // Starting again clears the log, so the line that says why it stopped is carried over when there is one.
                 var why=c.Host.Output.Split('\n').LastOrDefault(l=>System.Text.RegularExpressions.Regex.IsMatch(l,"fail|error|exception|crit|fatal|오류|실패",System.Text.RegularExpressions.RegexOptions.IgnoreCase))?.Trim()??"";
                 recent.Add(now);await Start(c);
-                if(c.Host.Running){Tell(c,$"{now:M월 d일 HH:mm} 서버가 저절로 멈춰 자동으로 다시 켰습니다. 교사 PC는 곧 다시 연결됩니다.","Ink");if(why.Length>0)c.Host.WriteOutput("멈추기 전 오류: "+why);Refresh();}
+                if(c.Host.Running){Tell(c,late?$"{now:M월 d일 HH:mm} 업데이트를 중단해 멈춘 서버를 다시 켰습니다. 교사 PC는 곧 다시 연결됩니다.":$"{now:M월 d일 HH:mm} 서버가 저절로 멈춰 자동으로 다시 켰습니다. 교사 PC는 곧 다시 연결됩니다.","Ink");if(!late&&why.Length>0)c.Host.WriteOutput("멈추기 전 오류: "+why);Refresh();}
             }
         }
         finally{keeping=false;}
@@ -179,10 +181,12 @@ public sealed partial class LocalServerWindow:Window
         if(Notice.Show(this,"연결된 사용자의 서비스가 중단됩니다. 이 서버를 중지할까요?","서버 중지",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
         c.Event.Text="";
         var stopped=false;
-        c.Busy=true;Refresh();try{await SignOutAdministrator(c.Service);await c.Host.Stop();stopped=true;}catch(Exception e){c.Host.WriteOutput(e.Message);}finally{c.Busy=false;Refresh();}
+        c.Busy=true;Refresh();try{await SignOutAdministrator(c.Service);await StopHost(c);stopped=true;}catch(Exception e){Tell(c,e.Message,"Danger");}finally{c.Busy=false;Refresh();}
         // With every server stopped nobody is being served, so a waiting new version can go in now rather than in the evening.
         if(stopped){stoppedByHand.Add(c);if(cards.All(card=>!card.Host.Running))DesktopUpdater.ServersStopped();}
     }
+    // Shows 멈추는 중 while the server finishes, since a transfer under way can hold it for some seconds.
+    async Task StopHost(ServerCard c){var stop=c.Host.Stop();Refresh();try{await stop;}finally{Refresh();}}
     void OpenAdmin(ServerCard c)
     {
         _ = OpenAdministration("members",c.Service);
@@ -191,7 +195,7 @@ public sealed partial class LocalServerWindow:Window
     {
         if(cards.Any(c=>c.Busy))return;
         if(cards.Any(c=>c.Host.Running)&&Notice.Show(this,"가동 중인 서버를 정상 중지한 뒤 관리 프로그램을 종료할까요?","프로그램 종료",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
-        try{await SignOutAdministrators();foreach(var c in cards){c.Busy=true;Refresh();await c.Host.Stop();}SaveSettings();quitting=true;Close();Application.Current.Shutdown();}
+        try{await SignOutAdministrators();foreach(var c in cards){c.Busy=true;Refresh();await StopHost(c);}SaveSettings();quitting=true;Close();Application.Current.Shutdown();}
         catch(Exception e){Notice.Show(this,e.Message,"종료 대기");}finally{foreach(var c in cards)c.Busy=false;Refresh();}
     }
     void SaveSettings()

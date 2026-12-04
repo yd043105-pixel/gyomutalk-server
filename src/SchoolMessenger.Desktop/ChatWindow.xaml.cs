@@ -8,7 +8,7 @@ using SchoolMessenger.Contracts;
 
 namespace SchoolMessenger.Desktop;
 
-public partial class ChatWindow : Window
+public partial class ChatWindow : Window, IUnsaved
 {
     readonly MainWindow main;
     readonly Person[] people;
@@ -29,6 +29,8 @@ public partial class ChatWindow : Window
     string? only;
     public bool Single => single;
     public string? RoomId => single ? only : null;
+    // A line that went out but was not confirmed is kept on this PC; words and files still waiting are not.
+    public bool Unsaved => single && pending is null && (files.Count > 0 || !string.IsNullOrWhiteSpace(BodyBox.Text));
     string DraftPath(string room) => Path.Combine(main.LocalDirectory, $"chat-{main.Api!.Session!.User!.Id}-{room}.json");
     public ChatWindow(MainWindow main, Person[] people, string[]? selected = null, string? room = null)
     {
@@ -65,7 +67,8 @@ public partial class ChatWindow : Window
     {
         if (busy || pending is not null) return;
         var result = Order((await main.Archive.LocalRooms(await main.Api!.Get<ChatRoom[]>("api/chats"))).Select(r => r with { SelfId = main.Api!.Session!.User!.Id, Muted = main.MutedRooms.Contains(r.Id), Pinned = main.PinnedRooms.Contains(r.Id) }));
-        suppressSelection = true; Rooms.ItemsSource = result; Rooms.SelectedItem = single ? result.FirstOrDefault(r => r.Id == only) : null; suppressSelection = false;
+        var chosen = (Rooms.SelectedItem as ChatRoom)?.Id;
+        suppressSelection = true; Rooms.ItemsSource = result; Rooms.SelectedItem = result.FirstOrDefault(r => r.Id == (single ? only : chosen)); suppressSelection = false;
         // A room window whose room is gone (left, or removed from the list) closes.
         if (single && only is not null && Rooms.SelectedItem is null) { Close(); return; }
         UpdateHead();
@@ -76,12 +79,12 @@ public partial class ChatWindow : Window
         var hasRooms = Rooms.Items.Count > 0;
         if (single) ChatPane.Visibility = Visibility.Visible; EmptyHost.Visibility = hasRooms || single ? Visibility.Collapsed : Visibility.Visible;
         if (!hasRooms && EmptyHost.Content is null) { var start = new Button { Content = "새 대화방" }; start.SetResourceReference(StyleProperty, "PrimaryButton"); start.Click += NewRoom; EmptyHost.Content = AdminUi.Empty("아직 대화방이 없습니다", "동료를 골라 대화를 시작하세요.", start); }
-        if (Rooms.SelectedItem is not ChatRoom room) return;
+        if (!single || Rooms.SelectedItem is not ChatRoom room) return;
         RoomTitle.Text = room.Display; MembersLabel.Text = room.Participants; Title = "교무톡 · " + room.Display;
         BellIcon.Data = (Geometry)FindResource(room.Muted ? "BellOff" : "BellOn"); BellButton.ToolTip = room.Muted ? "이 방 알림 켜기" : "이 방 알림 끄기";
         System.Windows.Automation.AutomationProperties.SetName(BellButton, (string)BellButton.ToolTip);
     }
-    // Opening the menu on another room must not open that room and mark its messages as read.
+    // Opening the menu on another room leaves the chosen room as it was.
     void KeepSelection(object sender, MouseButtonEventArgs e) => e.Handled = true;
     void RoomMenu(object sender, ContextMenuEventArgs e)
     {
@@ -126,12 +129,22 @@ public partial class ChatWindow : Window
         if (Notice.Show(this, warning, room.Direct ? "목록에서 지우기" : "대화방 나가기", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         await Run(async () => { await main.Api!.Send<JsonElement>(HttpMethod.Post, $"api/chats/{room.Id}/leave"); if (!room.Direct) main.Archive.DropRoom(room.Id); main.MutedRooms.Remove(room.Id); main.PinnedRooms.Remove(room.Id); main.SavePreferences(); await ReloadRooms(); main.RefreshChatWindows(); });
     }
+    void OpenRoom(object sender, MouseButtonEventArgs e)
+    {
+        if (single || e.ChangedButton != MouseButton.Left) return;
+        // The empty part of the list is no room.
+        if (ItemsControl.ContainerFromElement(Rooms, (DependencyObject)e.OriginalSource) is ListBoxItem { DataContext: ChatRoom room }) main.OpenChatRoom(room.Id);
+    }
+    void RoomKey(object sender, KeyEventArgs e)
+    {
+        if (single || e.Key != Key.Enter || Rooms.SelectedItem is not ChatRoom room) return;
+        e.Handled = true; main.OpenChatRoom(room.Id);
+    }
     async void SelectRoom(object sender, SelectionChangedEventArgs e)
     {
         if (suppressSelection) return;
-        // In the list a click opens the room in its own window and leaves nothing selected, so the same room opens again.
-        if (!single) { if (Rooms.SelectedItem is ChatRoom chosen) { suppressSelection = true; Rooms.SelectedItem = null; suppressSelection = false; main.OpenChatRoom(chosen.Id); } return; }
-        if (RoomId is null || Rooms.SelectedItem is not ChatRoom) return;
+        // In the list a click only chooses the room; a double click (or Enter) opens it in its own window.
+        if (!single || RoomId is null || Rooms.SelectedItem is not ChatRoom) return;
         var room = (ChatRoom)Rooms.SelectedItem; selectionVersion++; shown = 100; DiscardFiles(); pending = null; lines.Clear(); readUpTo = 0;
         UpdateHead(); BodyBox.Clear(); Feedback.Text = "";
         try
@@ -189,14 +202,20 @@ public partial class ChatWindow : Window
         if (Rooms.ItemsSource is not ChatRoom[] list || list.All(r => r.Id != room)) { _ = Run(() => ReloadRooms()); return; }
         var newest = entries[^1]; var me = main.Api?.Session?.User?.Id; var others = main.Reading(room) ? 0 : entries.Count(e => e.SenderId != me);
         var changed = list.Select(r => r.Id != room ? r : r with { Preview = SchoolMessenger.Shared.MessageText.Excerpt(newest.Body, 80), LastAt = Math.Max(r.LastAt, newest.CreatedAt), Unread = r.Unread + others }).OrderByDescending(r => r.LastAt);
-        suppressSelection = true; Rooms.ItemsSource = Order(changed); Rooms.SelectedItem = null; suppressSelection = false; UpdateHead();
+        Relist(Order(changed)); UpdateHead();
     }
     internal bool Shows(string words) => lines.Any(e => e.Body.Contains(words));
     // Read in a room window: the list clears that room's number without asking the server.
     public void ReadElsewhere(string room)
     {
         if (single || Rooms.ItemsSource is not ChatRoom[] list || list.All(r => r.Id != room || r.Unread == 0)) return;
-        suppressSelection = true; Rooms.ItemsSource = list.Select(r => r.Id == room ? r with { Unread = 0 } : r).ToArray(); Rooms.SelectedItem = null; suppressSelection = false;
+        Relist(list.Select(r => r.Id == room ? r with { Unread = 0 } : r).ToArray());
+    }
+    // The list drawn again keeps the chosen room chosen.
+    void Relist(ChatRoom[] rooms)
+    {
+        var chosen = (Rooms.SelectedItem as ChatRoom)?.Id;
+        suppressSelection = true; Rooms.ItemsSource = rooms; Rooms.SelectedItem = rooms.FirstOrDefault(r => r.Id == chosen); suppressSelection = false;
     }
     async void Older(object sender, RoutedEventArgs e) => await Run(() => LoadMessages(true));
     async void Attach(object sender, RoutedEventArgs e)
@@ -250,6 +269,54 @@ public partial class ChatWindow : Window
                 foreach (var deeper in Below<T>(child)) yield return deeper;
             }
         }
+    }
+    // In the list one click chooses a room and a double click opens it; a click on the empty part opens nothing.
+    internal async Task VerifyDoubleClick(string room)
+    {
+        var rooms = () => main.SessionWindows.OfType<ChatWindow>().Count(w => w.Single && w.RoomId == room);
+        foreach (var open in main.SessionWindows.OfType<ChatWindow>().Where(w => w.Single).ToArray()) open.Close();
+        Rooms.SelectedItem = Rooms.Items.OfType<ChatRoom>().Single(r => r.Id == room); UpdateLayout(); await Task.Delay(100);
+        if (rooms() != 0) throw new InvalidOperationException("채팅 목록을 한 번 눌렀는데 대화방이 열림");
+        await ReloadRooms(); UpdateLayout();
+        if ((Rooms.SelectedItem as ChatRoom)?.Id != room) throw new InvalidOperationException("채팅 목록을 다시 그리면 고른 방이 풀림");
+        void Twice(object source) => Rooms.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = MouseDoubleClickEvent, Source = source });
+        Twice(Rooms); if (rooms() != 0) throw new InvalidOperationException("채팅 목록의 빈 곳을 두 번 눌렀는데 대화방이 열림");
+        Twice((ListBoxItem)Rooms.ItemContainerGenerator.ContainerFromItem(Rooms.SelectedItem));
+        for (var i = 0; i < 30 && rooms() != 1; i++) await Task.Delay(50);
+        if (rooms() != 1) throw new InvalidOperationException("채팅 목록을 두 번 눌러도 대화방이 열리지 않음");
+    }
+    // A sent picture is only the picture: no file name, no date, no stand-in word; its menu saves and copies it.
+    internal async Task VerifyPictureOnly(IDataObject data)
+    {
+        await AddPaths(ClipboardFiles.From(data)); BodyBox.Clear(); await SendMessage();
+        Image? image = null;
+        for (var i = 0; i < 100 && (image = EscClose.Below<Image>(MessagesList).LastOrDefault(p => lines[^1].OnlyPictures && p.DataContext is Attachment sent && lines[^1].Attachments.Contains(sent))) is null; i++) { UpdateLayout(); await Task.Delay(100); }
+        if (image is null) throw new InvalidOperationException("글 없이 보낸 사진이 대화 줄에 보이지 않음");
+        var line = (FrameworkElement)MessagesList.ItemContainerGenerator.ContainerFromItem(lines[^1]);
+        if (EscClose.Below<Button>(line).Any(b => b.IsVisible) || EscClose.Below<TextBlock>(line).Any(t => t.IsVisible && t.FontSize < 12 && t.Text.Contains("다운로드")) || EscClose.Below<TextBlock>(line).Any(t => t.IsVisible && LinkText.GetText(t) == "첨부파일"))
+            throw new InvalidOperationException("사진 아래에 파일 이름·기한·첨부파일 글자가 남음");
+        if (!new[] { "사진 복사", "다른 이름으로 저장…" }.All(name => image.ContextMenu.Items.OfType<MenuItem>().Any(m => Equals(m.Header, name)))) throw new InvalidOperationException("사진 오른쪽 클릭에 저장·복사가 없음");
+        // Saved from the copy on this PC, so it works after the server's 30 days too.
+        var picture = new PictureFile(lines[^1].Attachments[0] with { Expired = true }, main);
+        if (await picture.Save(this, false) is not { } path || new FileInfo(path).Length == 0) throw new InvalidOperationException("사진 저장 실패");
+        File.Delete(path);
+    }
+    // A click on the last picture opens the large view with its download button; the picture itself has no such look.
+    internal async Task<Window> VerifyLargeView()
+    {
+        var image = EscClose.Below<Image>(MessagesList).Last(p => p.DataContext is Attachment sent && lines[^1].Attachments.Contains(sent));
+        image.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = MouseLeftButtonUpEvent });
+        await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+        var large = OwnedWindows.OfType<Window>().Single(w => w.Title == "교무톡 · 그림"); large.UpdateLayout();
+        if (!new[] { "다운로드", "복사" }.All(name => EscClose.Below<Button>(large).Any(b => b.IsVisible && Equals(b.Content, name)))) throw new InvalidOperationException("크게 보기 창에 다운로드·복사 버튼이 없음");
+        return large;
+    }
+    internal async Task VerifyFileLine(string path, string words)
+    {
+        await AddPaths([path]); BodyBox.Text = words; await SendMessage();
+        for (var i = 0; i < 100 && !(lines.Count > 0 && lines[^1].Body == words); i++) await Task.Delay(100);
+        if (lines[^1].Body != words || lines[^1].Attachments.Length != 1) throw new InvalidOperationException("글과 함께 보낸 파일이 대화 줄에 없음");
+        await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background); UpdateLayout();
     }
     internal async Task<string> VerifyTakeBack(string path)
     {
@@ -311,11 +378,12 @@ public partial class ChatWindow : Window
         }
     }
     async void MessageKey(object sender, KeyEventArgs e) { if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0) { e.Handled = true; await Run(SendMessage); } }
-    // A picture sent in the chat shows in the line itself; the button under it still saves the file.
+    // A picture sent in the chat shows in the line itself. Up to 10MB that is all that shows: it is saved from the large
+    // view or its right-click menu. A larger one keeps the button under it.
     void PictureLoaded(object sender, RoutedEventArgs e)
     {
         if (sender is not ContentControl { Content: null, Tag: Attachment file } host || !MessagePictures.IsPicture(file.Name) || file.Size > MessageArchive.PictureLimit) return;
-        host.Content = MessagePictures.View(() => MessagePictures.Load(main, file.Id), 300);
+        host.Content = MessagePictures.View(() => MessagePictures.Load(main, file.Id), 300, file.Preview ? new PictureFile(file, main) : null);
     }
     void ShowFolder(object sender, RoutedEventArgs e) => Downloads.ShowFile(((FrameworkElement)sender).Tag as Attachment);
     async void Download(object sender, RoutedEventArgs e)

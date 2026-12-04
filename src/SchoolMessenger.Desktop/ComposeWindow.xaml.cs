@@ -134,7 +134,7 @@ public partial class ComposeWindow : Window
     async void Send(object sender, RoutedEventArgs e)
     {
         if (main.Api is not { } api || sending) return;
-        if (pending is null && (BodyBox.Text.Length > 20_000 || !MessageFormatRules.Valid(BodyBox.Formatting, BodyBox.Text) || JsonSerializer.SerializeToUtf8Bytes(BodyBox.Formatting, Json).Length > 80_000)) { Feedback.Text = "본문은 20,000자 이내로 작성하고, 서식이 너무 많으면 일부 서식을 지워 주세요."; return; }
+        if (pending is null && (BodyBox.Text.Length > 20_000 || !MessageFormatRules.Valid(BodyBox.Formatting, BodyBox.Text) || JsonSerializer.SerializeToUtf8Bytes(BodyBox.Formatting, Json).Length > 80_000)) { Feedback.Text = BodyBox.HasTable ? "본문이 전송 한도를 넘습니다. 큰 표는 엑셀이나 한글 파일로 첨부해 주세요." : "본문은 20,000자 이내로 작성하고, 서식이 너무 많으면 일부 서식을 지워 주세요."; return; }
         if (pending is null && CollectFiles.IsChecked == true && SubmissionDate.SelectedDate is null) { Feedback.Text = "제출 마감일을 선택하세요."; return; }
         if (pending is null && (string.IsNullOrWhiteSpace(BodyBox.Text) ||
             (!people.Any(p => p.Selected) && Department.SelectedIndex <= 0 && SendAll.IsChecked != true)))

@@ -56,6 +56,25 @@ public sealed partial class LocalServerWindow
                 c.Host.Crash();await Task.Delay(5000);
                 Check(!c.Host.Running&&!c.Host.Wanted&&c.Host.Output.Contains("세 번 멈춰")&&c.Event.IsVisible&&c.Event.Text.Contains("세 번 멈춰"),"a server that stops three times within ten minutes is left stopped with a note for the administrator");
                 Refresh();Capture("server-manager-gave-up.png");
+                // A PC in the middle of a transfer: the update waits for the stop, backs up, and an abandoned update brings the server back.
+                async Task<System.Net.Sockets.TcpClient> Unfinished(){var pc=new System.Net.Sockets.TcpClient();await pc.ConnectAsync("127.0.0.1",5080);await pc.GetStream().WriteAsync("POST /api/attachments HTTP/1.1\r\nHost: x\r\n"u8.ToArray());await Task.Delay(500);return pc;}
+                await Start(c);await Ready(5080);
+                using(await Unfinished())
+                {
+                    var update=PrepareForUpdate(true);await Task.Delay(1500);
+                    Check(c.Host.Running&&c.Status.Text=="멈추는 중…","while a transfer holds the stop the card says 멈추는 중");
+                    Refresh();Capture("server-manager-stopping.png");
+                    Check(await update&&!c.Host.Running&&c.Host.Output.Contains("업데이트 전 백업 완료"),"an update waits for a slow stop and then backs up");
+                }
+                await CancelUpdate();await Ready(5080);
+                Check(c.Host.Running&&!c.Busy,"an abandoned update starts the server again");
+                using(await Unfinished())
+                {
+                    var stop=c.Host.Stop();c.Host.StartWhenStopped();await stop;
+                    for(var i=0;i<60&&!c.Host.Running;i++)await Task.Delay(250);await Ready(5080);await Task.Delay(1500);
+                    Check(c.Host.Running&&c.Event.Text.Contains("업데이트를 중단해"),"a server still stopping when an update is abandoned comes back once it is down");
+                }
+                await c.Host.Stop();
                 File.WriteAllText(Path.Combine(outputDirectory,"keep-alive-checks.json"),JsonSerializer.Serialize(new{checks}));quitting=true;Application.Current.Shutdown();return;
             }
             Check(cards.Count==1&&cards.All(c=>c.Host.Installed&&c.Start.IsEnabled&&!c.Stop.IsEnabled),"server control is available before backend login and the single office role is stopped");

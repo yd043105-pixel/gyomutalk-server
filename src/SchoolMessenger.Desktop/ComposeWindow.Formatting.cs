@@ -21,6 +21,7 @@ public partial class ComposeWindow
         HighlightChoice.ItemsSource = new[] { new InkChoice("강조 없음", null), new InkChoice("노랑", "#FFF09A"), new InkChoice("연두", "#D8F1C1"), new InkChoice("분홍", "#FFD9E3"), new InkChoice("하늘", "#D7EAFE") };
         ColorChoice.SelectedIndex = HighlightChoice.SelectedIndex = 0;
         updatingFormat = false;
+        BodyBox.Refused += why => Feedback.Text = why;
         BodyBox.SelectionChanged += (_, _) =>
         {
             updatingFormat = true;
@@ -42,6 +43,7 @@ public partial class ComposeWindow
     { if (ColorChoice.SelectedItem is InkChoice color && color.Value is not null) ApplyStyle(TextElement.ForegroundProperty, new SolidColorBrush((Color)ColorConverter.ConvertFromString(color.Value))); }
     void HighlightChanged(object sender, SelectionChangedEventArgs e)
     { if (HighlightChoice.SelectedItem is InkChoice color) ApplyStyle(TextElement.BackgroundProperty, color.Value is null ? Brushes.Transparent : new SolidColorBrush((Color)ColorConverter.ConvertFromString(color.Value))); }
+    void AddTable(object sender, RoutedEventArgs e) { if (BodyBox.IsEnabled) MessageTables.Picker(TableButton, BodyBox.InsertTable).IsOpen = true; }
     void BoldText(object sender, RoutedEventArgs e) { BodyBox.Focus(); EditingCommands.ToggleBold.Execute(null, BodyBox); }
     void ItalicText(object sender, RoutedEventArgs e) { BodyBox.Focus(); EditingCommands.ToggleItalic.Execute(null, BodyBox); }
     void UnderlineText(object sender, RoutedEventArgs e) { BodyBox.Focus(); EditingCommands.ToggleUnderline.Execute(null, BodyBox); }

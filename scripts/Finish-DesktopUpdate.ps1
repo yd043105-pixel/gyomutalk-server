@@ -22,7 +22,8 @@ try {
         while(($info.LastRunTime -eq $before -or $state -eq 'Running') -and (Get-Date) -lt $deadline)
         Remove-Item -LiteralPath (Join-Path $drop 'update.exe'),(Join-Path $drop 'update.sig') -Force -ErrorAction SilentlyContinue
         if($state -eq 'Running'){throw 'The automatic installer did not finish in 30 minutes.'}
-        $code=$info.LastTaskResult
+        # Read again: it may have ended between the two reads above, and then the first still says 'running' (267009).
+        $code=(Get-ScheduledTaskInfo -InputObject $task).LastTaskResult
         if($code -eq 0){$result='installed'}
         # The installer itself failed (100+), or the programs did not close (12): asking for administrator rights would not help.
         elseif($code -ge 100 -or $code -eq 12){throw "Automatic installer returned $code. Existing application will be reopened."}

@@ -102,7 +102,7 @@ static class MessagePictures
     public static BitmapSource? FromFile(string path) => File.Exists(path) ? Decode(File.OpenRead(path)) : null;
     // What stands where the picture goes: a note while it loads or when it cannot be shown, then the picture itself.
     // A click opens it at full size.
-    public static FrameworkElement View(Func<Task<BitmapSource?>> load, double width = 520)
+    public static FrameworkElement View(Func<Task<BitmapSource?>> load, double width = 520, PictureFile? file = null)
     {
         var holder = new Border { CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 4, 0, 4), HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(12, 8, 12, 8) };
         holder.SetResourceReference(Border.BackgroundProperty, "Soft");
@@ -112,27 +112,28 @@ static class MessagePictures
         async Task Show()
         {
             var picture = await load();
-            if (picture is null) { note.Text = "그림을 불러오지 못했습니다."; return; }
+            if (picture is null) { note.Text = file?.Attachment.Expired == true ? "보관 기간이 지나 볼 수 없는 그림입니다." : "그림을 불러오지 못했습니다."; if (file is not null) { note.ToolTip = file.Attachment.Name; if (!file.Attachment.Expired) holder.ContextMenu = file.Menu(holder, null); } return; }
             holder.Padding = new Thickness(0); holder.Background = Brushes.Transparent;
-            holder.Child = Picture(picture, width);
+            holder.Child = Picture(picture, width, file);
         }
     }
-    public static FrameworkElement Picture(BitmapSource picture, double width)
+    public static FrameworkElement Picture(BitmapSource picture, double width, PictureFile? file = null)
     {
-        var image = new Image { Source = picture, Stretch = Stretch.Uniform, Width = Math.Min(width, picture.Width), Cursor = Cursors.Hand, ToolTip = "누르면 크게 봅니다" };
+        var image = new Image { Source = picture, Stretch = Stretch.Uniform, Width = Math.Min(width, picture.Width), Cursor = Cursors.Hand, ToolTip = file is null ? "누르면 크게 봅니다" : "누르면 크게 봅니다 · 오른쪽 클릭: 다운로드, 복사" };
+        if (file is not null) { System.Windows.Automation.AutomationProperties.SetName(image, file.Attachment.Name); image.ContextMenu = file.Menu(image, picture); }
         RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
-        image.MouseLeftButtonUp += (_, e) => { e.Handled = true; Enlarge(image, picture); };
+        image.MouseLeftButtonUp += (_, e) => { e.Handled = true; Enlarge(image, picture, file); };
         return image;
     }
-    static void Enlarge(DependencyObject source, BitmapSource picture)
+    static void Enlarge(DependencyObject source, BitmapSource picture, PictureFile? file)
     {
         var owner = Window.GetWindow(source);
         var area = SystemParameters.WorkArea;
-        var view = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = new Image { Source = picture, Stretch = Stretch.None } };
+        FrameworkElement view = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = new Image { Source = picture, Stretch = Stretch.None } };
+        if (file is not null) view = file.WithBar(view, picture);
         var window = new Window { Title = "교무톡 · 그림", Owner = owner, Content = view, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Width = Math.Min(area.Width * 0.9, picture.Width + 40), Height = Math.Min(area.Height * 0.9, picture.Height + 60) };
+            Width = Math.Clamp(picture.Width + 40, file is null ? 160 : 460, area.Width * 0.9), Height = Math.Min(area.Height * 0.9, picture.Height + (file is null ? 60 : 130)) };
         if (owner?.TryFindResource("SchoolWindow") is Style style) window.Style = style;
-        window.KeyDown += (_, e) => { if (e.Key == Key.Escape) window.Close(); };
         window.Show();
     }
 }

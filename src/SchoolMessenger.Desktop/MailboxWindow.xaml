@@ -75,7 +75,7 @@
      </DockPanel>
     </Border>
     <Border Grid.Row="2" Padding="0,10,0,0" Margin="0,8,0,0" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Visibility="{Binding Visibility, ElementName=DetailPanel}">
-     <DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button Content="전달" Click="Forward" Margin="0,0,8,0" IsEnabled="{Binding IsVisible, ElementName=DetailPanel}"/><Button x:Name="ReplyButton" Content="답장" Click="Reply" Style="{StaticResource PrimaryButton}"  IsEnabled="{Binding IsVisible, ElementName=DetailPanel}"/></StackPanel><Button x:Name="DeleteButton" Content="삭제" Click="DeleteMessage" Style="{StaticResource DangerButton}" HorizontalAlignment="Left" ToolTip="내 메시지함에서 지웁니다 (Delete 키)" AutomationProperties.Name="메시지 삭제" IsEnabled="{Binding IsVisible, ElementName=DetailPanel}"/></DockPanel>
+     <DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="ForwardButton" Content="전달" Click="Forward" Margin="0,0,8,0" IsEnabled="{Binding IsVisible, ElementName=DetailPanel}"/><Button x:Name="ReplyButton" Content="답장" Click="Reply" Style="{StaticResource PrimaryButton}"  IsEnabled="{Binding IsVisible, ElementName=DetailPanel}"/></StackPanel><Button x:Name="DeleteButton" Content="삭제" Click="DeleteMessage" Style="{StaticResource DangerButton}" HorizontalAlignment="Left" ToolTip="내 메시지함에서 지웁니다 (Delete 키)" AutomationProperties.Name="메시지 삭제" IsEnabled="{Binding IsVisible, ElementName=DetailPanel}"/></DockPanel>
     </Border>
    </Grid>
    <!-- The border between the list and the message can be dragged; the list keeps 250 and the message 340 at least. -->

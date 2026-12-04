@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Windows.Input;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.AspNetCore.SignalR.Client;
@@ -203,6 +204,37 @@ public partial class MainWindow
     void OpenSurvey(string[]? ids = null) { if (Api is not null && Feature("survey")) new SurveyWindow(this, people, ids).Show(); }
     Task RequestRemote(string person, bool shareMine)
     { remote ??= new RemoteClient(this); return remote.Request(person, shareMine); }
+    // Esc closes an empty window, asks before losing what was typed, and leaves the roster and an open drop-down's window alone.
+    async Task VerifyEscape(ChatWindow chat)
+    {
+        static void Esc(Window window)
+        {
+            var source = PresentationSource.FromVisual(window)!;
+            foreach (var routed in new[] { Keyboard.PreviewKeyDownEvent, Keyboard.KeyDownEvent })
+            { var e = new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, Key.Escape) { RoutedEvent = routed }; window.RaiseEvent(e); if (e.Handled) break; }
+        }
+        var asked = 0; var answer = false; EscClose.Asking = _ => { asked++; return answer; };
+        try
+        {
+            chat.BodyBox.Text = "쓰던 글"; Esc(chat);
+            if (asked != 1 || !chat.IsVisible) throw new InvalidOperationException("채팅을 쓰다가 Esc를 누르면 묻지 않고 닫힘");
+            chat.BodyBox.Clear();
+            chat.LookPopup.IsOpen = true; Esc(chat);
+            if (chat.LookPopup.IsOpen || !chat.IsVisible) throw new InvalidOperationException("Esc가 열린 투명도 칸보다 창을 먼저 닫음");
+            var survey = new SurveyWindow(this, people); survey.Show(); survey.NewSurveyForVerification(); survey.UpdateLayout(); survey.TitleBox.Text = "설문 제목"; Esc(survey);
+            if (asked != 2 || !survey.IsVisible) throw new InvalidOperationException("설문을 만들다가 Esc를 누르면 묻지 않고 닫힘");
+            answer = true; Esc(survey); if (survey.IsVisible) throw new InvalidOperationException("닫겠다고 해도 설문 창이 남음");
+            asked = 0;
+            foreach (var window in new Window[] { new MailboxWindow(this), new ComposeWindow(this, people, null, null), new SurveyWindow(this, people), new WorkWindow(this), new OfficeWindow(this), new ChatWindow(this, people), new AppearanceWindow(this), new AiWindow(this), new RecipientWindow(this, people, false) })
+            {
+                window.Show(); await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background); Esc(window);
+                if (window.IsVisible || asked > 0) throw new InvalidOperationException("Esc로 닫히지 않는 창: " + window.GetType().Name);
+            }
+            Esc(this); if (!IsVisible) throw new InvalidOperationException("조직도 창이 Esc로 닫힘");
+            var administration = new OfficeWindow(this, true); if (!EscClose.Excluded(administration)) throw new InvalidOperationException("관리 화면이 Esc로 닫힘"); administration.Close();
+        }
+        finally { EscClose.Asking = null; }
+    }
     async Task VerifyFeatureUi(string directory)
     {
         var other = people.First(p => p.Id != Api!.Session!.User!.Id);
@@ -241,8 +273,14 @@ public partial class MainWindow
         var unsaved = -1; for (var i = 0; i < 60 && unsaved != 0; i++) { unsaved = (await Api!.Get<ChatEntry[]>($"api/chats/{chat.RoomId}/messages")).Length; if (unsaved != 0) await Task.Delay(100); }
         if (unsaved != 0) throw new InvalidOperationException("이 PC가 저장한 채팅을 서버가 다시 내줌");
         if (!await chat.VerifyPictureLine(SamplePicture())) throw new InvalidOperationException("채팅으로 보낸 사진이 대화 줄에 보이지 않음");
+        await chat.VerifyPictureOnly(SamplePicture()); chat.UpdateLayout();
         SavePreview(chat, Path.Combine(directory, "chat-preview.png"));
-        chat.VerifyLook();
+        var large = await chat.VerifyLargeView(); SavePreview(large, Path.Combine(directory, "chat-picture-large-preview.png")); large.Close();
+        var plan = Path.Combine(directory, "체험학습 안내문.txt"); File.WriteAllText(plan, "가상 안내문"); await chat.VerifyFileLine(plan, "안내문 파일도 같이 보냅니다."); File.Delete(plan);
+        SavePreview(chat, Path.Combine(directory, "chat-file-preview.png"));
+        chat.VerifyLook(); await VerifyEscape(chat);
+        await chatList.VerifyDoubleClick(createdRoom); chat = SessionWindows.OfType<ChatWindow>().Single(w => w.Single && w.RoomId == createdRoom);
+        for (var i = 0; i < 30 && chat.RoomTitle.Text == "대화방을 선택하세요"; i++) await Task.Delay(50);
         if (Archive.Search("이 문구는 어디에도 없습니다").Any()) throw new InvalidOperationException("메시지 검색 결과 오류");
         var askingFor = (await Api.Send<JsonElement>(HttpMethod.Post, "api/messages", new { clientId = Guid.NewGuid().ToString(), title = "검증", body = "다음 주 수요일까지 명단을 제출해 주세요.", recipientIds = new[] { Api.Session!.User!.Id }, attachmentIds = Array.Empty<string>(), all = false })).GetProperty("id").GetString()!;
         Archive.Save(await Api.Get<Detail>("api/messages/" + askingFor + "?peek=true"));

@@ -5,7 +5,7 @@ using System.Windows.Controls;
 
 namespace SchoolMessenger.Desktop;
 
-public partial class SurveyWindow : Window
+public partial class SurveyWindow : Window, IUnsaved
 {
     readonly MainWindow main;
     readonly Person[] people;
@@ -38,6 +38,11 @@ public partial class SurveyWindow : Window
         await Run(() => Reload());
     }
     void ShowCreate(bool show) { BrowsePane.Visibility = show ? Visibility.Collapsed : Visibility.Visible; CreatePane.Visibility = show ? Visibility.Visible : Visibility.Collapsed; CreateFeedback.Text = ""; }
+    // A survey being made, or answers changed since they were loaded.
+    public bool Unsaved => CreatePane.Visibility == Visibility.Visible
+        ? TitleBox.Text.Length > 0 || DescriptionBox.Text.Length > 0 || questions.Any(q => q.Text.Text.Length > 0)
+        : AnswerButton is { IsVisible: true, IsEnabled: true } && current is not null && answers.Select((answer, i) => Given(answer) != (current.Answers?.ElementAtOrDefault(i) ?? "")).Any(changed => changed);
+    static string Given(Control field) => field is TextBox text ? text.Text : ((StackPanel)((ContentControl)field).Content).Children.OfType<RadioButton>().FirstOrDefault(r => r.IsChecked == true)?.Content as string ?? "";
     void CancelCreate(object sender, RoutedEventArgs e) => ShowCreate(false);
     public async Task Reload(string? select = null)
     {
@@ -131,7 +136,7 @@ public partial class SurveyWindow : Window
         if (current is null || busy) return; busy = true; AnswerButton.IsEnabled = false;
         try
         {
-            var values = supplied ?? answers.Select(a => a is TextBox text ? text.Text : ((StackPanel)((ContentControl)a).Content).Children.OfType<RadioButton>().FirstOrDefault(r => r.IsChecked == true)?.Content as string ?? "").ToArray();
+            var values = supplied ?? answers.Select(Given).ToArray();
             await main.Api!.Send<JsonElement>(HttpMethod.Post, $"api/surveys/{current.Id}/answers", new { answers = values });
             var nameless = current.Anonymous; await ShowSurvey(current.Id); await Reload(); Feedback.Text = nameless ? "익명으로 제출했습니다." : "응답을 저장했습니다. 마감 전에는 수정할 수 있습니다.";
         }

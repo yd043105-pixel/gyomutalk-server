@@ -69,6 +69,21 @@ for(const project of ['Server']){
    check('AnnouncementServer: disconnected backup keeps graduation erasure pending until verified on reconnection');
   }
   await stop();let result=await run(dotnet,[dll,'--operations-backup'],env);assert.equal(result.exit,0,result.output);
+  {
+   // One lost original: the rest is copied, its earlier copy stays, the plain backup fails and the update's goes on with a warning.
+   const second=randomUUID().replaceAll('-',''),later=Buffer.from('Second synthetic attachment');
+   d=db();d.prepare('INSERT INTO Attachments(Id,OwnerId,Name,Size,UploadedAt,ExpiresAt) VALUES(?,?,?,?,?,?)').run(second,owner,'second.txt',later.length,Date.now(),expires);
+   d.prepare('INSERT INTO FileVerification(Kind,FileId,State,Sha256,UpdatedAt) VALUES(?,?,?,?,?)').run('office',second,'ready',createHash('sha256').update(later).digest('hex').toUpperCase(),Date.now());d.close();
+   writeFileSync(path.join(data,'files',second),later);removeFixture(path.join(data,'files',id));
+   result=await run(dotnet,[dll,'--operations-backup'],env);assert.notEqual(result.exit,0);
+   assert.deepEqual(readFileSync(path.join(backup,'attachments',second)),later);assert.deepEqual(readFileSync(mirrored),bytes);
+   result=await run(dotnet,[dll,'--operations-backup','--allow-missing-attachments'],env);assert.equal(result.exit,0,result.output);assert.ok(result.output.includes('BACKUP-WARNING:'),result.output);
+   d=db();assert.equal(d.prepare("SELECT ErrorCode FROM BackendJobs WHERE Name='backup'").get().ErrorCode,'MissingAttachmentException');
+   d.prepare('DELETE FROM FileVerification WHERE FileId=?').run(second);d.prepare('DELETE FROM Attachments WHERE Id=?').run(second);d.close();
+   removeFixture(path.join(data,'files',second));writeFileSync(path.join(data,'files',id),bytes);
+   const blocked=await run(dotnet,[dll,'--operations-backup','--allow-missing-attachments'],{...env,[prefix+'__DataDirectory']:path.join(folder,'nowhere')});assert.notEqual(blocked.exit,0);assert.match(blocked.output,/BACKUP-ERROR:초기화된/);
+   check(project+': a missing attachment does not block the update backup, and a real failure states its reason');
+  }
   removeFixture(path.join(data,'files',id));result=await run(dotnet,[dll,'--operations-restore-attachments'],env);assert.notEqual(result.exit,0);assert.ok(!existsSync(path.join(data,'files',id)));
   d=db();d.prepare('INSERT INTO BackendRecoveryState(Id,ReviewRequired,RestoredAt) VALUES(1,1,?) ON CONFLICT(Id) DO UPDATE SET ReviewRequired=1').run(Date.now());d.close();
   result=await run(dotnet,[dll,'--operations-restore-attachments'],env);assert.equal(result.exit,0,result.output);assert.deepEqual(readFileSync(path.join(data,'files',id)),bytes);

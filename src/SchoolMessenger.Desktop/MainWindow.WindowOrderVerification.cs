@@ -137,6 +137,9 @@ public partial class MainWindow
         Check(Above(this, compose), "activating the roster brings it in front of the composer");
         await Bring(compose);
         Check(Above(compose, this), "activating the composer brings it back in front of the roster");
+        var groupIds = people.Select(p => p.Id).ToArray(); var group = GroupMenu("교무기획부", groupIds).Items.OfType<MenuItem>().Select(m => (string)m.Header).ToArray();
+        Check(group[0] == $"교무기획부 · {groupIds.Length}명" && new[] { "메시지 보내기", "파일 보내기" }.All(group.Contains) && group.Contains("채팅하기") == Feature("chat") && group.Contains("설문 보내기") == Feature("survey"),
+            "a group's right-click menu writes to everyone in it and follows the switched-off features");
         Hide(); Check(compose.IsVisible, "hiding the roster leaves the work window usable"); Show(); WindowState = WindowState.Normal;
         var modal = new Window { Owner = compose, Title = "합성 선택 창", Width = 240, Height = 120, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var blocked = false;

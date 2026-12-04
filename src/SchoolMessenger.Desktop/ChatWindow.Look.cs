@@ -33,12 +33,12 @@ public partial class ChatWindow
     {
         Topmost = single && main.ChatTopmost;
         TopmostIcon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, Topmost ? "Blue" : "Muted");
-        TopmostButton.SetResourceReference(BackgroundProperty, Topmost ? "Pale" : "Transparent");
+        Mark(TopmostButton, Topmost);
         TopmostButton.ToolTip = Topmost ? "항상 위에 두기 켜짐 · 누르면 끕니다" : "항상 위에 두기";
         System.Windows.Automation.AutomationProperties.SetName(TopmostButton, Topmost ? "항상 위에 두기 끄기" : "항상 위에 두기");
         var opacity = single ? Math.Clamp(main.ChatOpacity, LeastOpacity, 1) : 1;
         LookIcon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, opacity < 1 ? "Blue" : "Muted");
-        LookButton.SetResourceReference(BackgroundProperty, opacity < 1 ? "Pale" : "Transparent");
+        Mark(LookButton, opacity < 1);
         LookButton.ToolTip = $"창 투명도 {Math.Round(opacity * 100)}%";
         var handle = new WindowInteropHelper(this).Handle;
         if (handle == 0) return;
@@ -53,6 +53,8 @@ public partial class ChatWindow
         if ((style & Layered) == 0) SetWindowLong(handle, ExStyle, style | Layered);
         SetLayeredWindowAttributes(handle, 0, (byte)Math.Round(opacity * 255), UseAlpha);
     }
+    // "Transparent" is no theme colour: asked for by that name the button had no background and only its drawn lines took a click.
+    static void Mark(Button button, bool on) { if (on) button.SetResourceReference(BackgroundProperty, "Pale"); else button.Background = System.Windows.Media.Brushes.Transparent; }
     static void ApplyLookEverywhere(MainWindow main)
     {
         foreach (var window in main.SessionWindows.OfType<ChatWindow>()) window.ApplyLook();
@@ -93,6 +95,13 @@ public partial class ChatWindow
         var (opacity, topmost) = (main.ChatOpacity, main.ChatTopmost);
         try
         {
+            foreach (var (top, seen) in new[] { (false, 1.0), (true, 0.7) })
+            {
+                main.ChatTopmost = top; SetOpacity(seen); UpdateLayout();
+                foreach (var button in new[] { BellButton, TopmostButton, LookButton })
+                    foreach (var at in new[] { new Point(3, 3), new Point(button.ActualWidth - 3, button.ActualHeight - 3) })
+                        if (button.ActualWidth < 32 || button.ActualHeight < 32 || button.InputHitTest(at) is null) throw new InvalidOperationException($"{button.Name}의 가장자리가 눌리지 않음 (켜짐 {top})");
+            }
             main.ChatTopmost = false; SetOpacity(0.7); ToggleTopmost(this, new RoutedEventArgs());
             var handle = new WindowInteropHelper(this).Handle;
             if (!Topmost) throw new InvalidOperationException("채팅 창 항상 위가 창에 적용되지 않음");

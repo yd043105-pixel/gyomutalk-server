@@ -520,7 +520,9 @@ public partial class MainWindow : Window
         }
         check.Checked += ChangeGroup; check.Unchecked += ChangeGroup;
         groupChecks.Add((check, ids));
-        var row = new TreeViewItem { Header = check, Tag = key, IsExpanded = expanded }; System.Windows.Automation.AutomationProperties.SetName(row, (string)check.Content); return row;
+        var row = new TreeViewItem { Header = check, Tag = key, IsExpanded = expanded };
+        if (ids.Length > 0) { row.ContextMenu = new PersonRowMenu(menu => GroupMenu(label, ids, menu)); row.ContextMenuOpening += (_, _) => ((PersonRowMenu)row.ContextMenu).Build(); }
+        System.Windows.Automation.AutomationProperties.SetName(row, (string)check.Content); return row;
     }
     // A homeroom teacher's class after the name, small and grey: 김교사 (3-1).
     static System.Windows.Documents.Run? Homeroom(Person person)
@@ -529,12 +531,30 @@ public partial class MainWindow : Window
         var run = new System.Windows.Documents.Run(" (" + person.Homeroom + ")") { FontSize = 11, FontWeight = FontWeights.Normal };
         run.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Faint"); return run;
     }
+    // A group's right-click menu works on everyone in it (as filtered now), whoever is ticked.
+    internal ContextMenu GroupMenu(string label, string[] ids, ContextMenu? into = null)
+    {
+        var menu = into ?? new ContextMenu(); menu.Items.Clear();
+        menu.Items.Add(new MenuItem { Header = $"{label} · {ids.Length}명", IsEnabled = false }); menu.Items.Add(new Separator());
+        AddCommand(menu, "메시지 보내기", async (_, _) => await WriteMessage(recipients: ids));
+        AddCommand(menu, "파일 보내기", async (_, _) => await WriteMessage(filesOnly: true, recipients: ids));
+        // A chat with several people always makes a new room, so it is asked first.
+        if (Feature("chat")) AddCommand(menu, "채팅하기", (_, _) =>
+        {
+            var others = ids.Count(id => id != Api?.Session?.User?.Id);
+            if (others > 1 && Notice.Show(this, $"{label} {others}명과 새 대화방을 만들까요?", "채팅하기", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            OpenChat(ids);
+        });
+        if (Feature("survey")) AddCommand(menu, "설문 보내기", (_, _) => OpenSurvey(ids));
+        return menu;
+    }
+    void AddCommand(ContextMenu menu, string text, RoutedEventHandler action) { var key = text.StartsWith("메시지 보내기") ? "MailIcon" : text.StartsWith("파일") ? "FileIcon" : text.StartsWith("채팅") ? "ChatIcon" : text.StartsWith("설문") ? "SurveyIcon" : text.StartsWith("원격") ? "RemoteIcon" : text.StartsWith("주고받은") ? "HistoryIcon" : text.StartsWith("사용자") ? "UserIcon" : "StarIcon"; var icon = new System.Windows.Shapes.Path { Data = (Geometry)FindResource(key), StrokeThickness = 1.5, Stretch = Stretch.Uniform, Width = 15, Height = 15 }; icon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "Blue"); var item = new MenuItem { Header = text, Icon = icon }; item.Click += action; menu.Items.Add(item); }
     internal ContextMenu PersonMenu(Person person, ContextMenu? into = null)
     {
         var menu = into ?? new ContextMenu(); menu.Items.Clear();
         menu.Items.Add(new MenuItem { Header = person.Presence, IsEnabled = false });
         menu.Items.Add(new Separator());
-        void Add(string text, RoutedEventHandler action) { var key = text.StartsWith("메시지 보내기") ? "MailIcon" : text.StartsWith("파일") ? "FileIcon" : text.StartsWith("채팅") ? "ChatIcon" : text.StartsWith("설문") ? "SurveyIcon" : text.StartsWith("원격") ? "RemoteIcon" : text.StartsWith("주고받은") ? "HistoryIcon" : text.StartsWith("사용자") ? "UserIcon" : "StarIcon"; var icon = new System.Windows.Shapes.Path { Data = (Geometry)FindResource(key), StrokeThickness = 1.5, Stretch = Stretch.Uniform, Width = 15, Height = 15 }; icon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "Blue"); var item = new MenuItem { Header = text, Icon = icon }; item.Click += action; menu.Items.Add(item); }
+        void Add(string text, RoutedEventHandler action) => AddCommand(menu, text, action);
         Add("메시지 보내기", async (_, _) =>
         {
             if (selectedPeople.Count == 0) await WriteMessage(person.Id);
@@ -583,7 +603,7 @@ public partial class MainWindow : Window
     void ToggleFavorites(object sender, RoutedEventArgs e) { favoritesOnly = !favoritesOnly; UpdateNavigation(); }
     async void Compose(object sender, RoutedEventArgs e) => await WriteMessage();
     async void SendFilesClick(object sender, RoutedEventArgs e) => await WriteMessage(filesOnly: true);
-    public async Task WriteMessage(string? recipient = null, string? title = null, bool filesOnly = false, string? forwardBody = null, string[]? recipients = null, string? body = null, bool requestSubmission = false)
+    public async Task WriteMessage(string? recipient = null, string? title = null, bool filesOnly = false, string? forwardBody = null, string[]? recipients = null, string? body = null, bool requestSubmission = false, SchoolMessenger.Contracts.MessageFormat? forwardFormat = null)
     {
         await Run(async () =>
         {
@@ -597,7 +617,7 @@ public partial class MainWindow : Window
             dialog.Closed += (_, _) => { if (!dialog.Sent || ticked.Length == 0 || closingWindows) return; selectedPeople.ExceptWith(ticked); SyncRosterChecks(); };
             if (requestSubmission) dialog.CollectFiles.IsChecked = true;
             if (filesOnly) { dialog.BodyBox.Text = "첨부파일을 전달합니다."; dialog.Loaded += (_, _) => dialog.ChooseFiles(); }
-            if ((forwardBody ?? body) is { } text) dialog.BodyBox.Text = text;
+            if ((forwardBody ?? body) is { } text) dialog.BodyBox.Load(text, forwardFormat);
             dialog.Closed += async (_, _) => { if (closingWindows || Api is null) return; SavePreferences(); await Run(Refresh); };
             var open = SessionWindows.OfType<ComposeWindow>().Count(w => w != dialog); dialog.Show();
             // Otherwise a new window lands exactly on the last one and looks like nothing happened.

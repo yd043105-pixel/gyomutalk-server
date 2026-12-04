@@ -11,6 +11,93 @@ namespace SchoolMessenger.Desktop;
 // Links and pictures in messages, and the roster ticks that go away once a message is sent. Synthetic data only.
 public partial class MainWindow
 {
+    // A table as Excel and Hangul copy it: pasted, edited, sent, read, copied out, forwarded and kept as a draft.
+    async Task VerifyTables(string directory, Action<bool, string> check)
+    {
+        static DataObject Html(string table, string plain = "") { var data = new DataObject(); data.SetData(DataFormats.Html, TableModel.ClipboardHtml(table)); data.SetData(DataFormats.UnicodeText, plain); return data; }
+        const string sheet = "<p>협의회 준비 자료입니다.</p><table><col width=110><col width=90><col width=150><col width=170>"
+            + "<tr><td colspan=4 align=center bgcolor=#DDEBF7><b>2학기 학년 협의회 준비</b></td></tr>"
+            + "<tr><th>학년</th><th>인원</th><th>준비물</th><th>담당</th></tr>"
+            + "<tr><td rowspan=2 align=center>1학년</td><td align=right>128</td><td>안내문<br>명렬표</td><td>가상교사 하나</td></tr>"
+            + "<tr><td align=right style='color:red'>32</td><td>활동지</td><td>가상교사 둘</td></tr>"
+            + "<tr><td align=center>2학년</td><td align=right>#####</td><td>https://school.example.kr/plan</td><td>가상교사 셋</td></tr></table>";
+        await WriteMessage(Api!.Session!.User!.Id);
+        var compose = SessionWindows.OfType<ComposeWindow>().Last(); compose.TitleBox.Text = "표 확인";
+        var box = compose.BodyBox; box.Text = "아래 표를 보고 준비해 주세요."; box.CaretPosition = box.Document.ContentEnd;
+        var parts = MessageEditor.Copied(Html(sheet)); check(parts is { Count: 2 } && box.Insert(parts), "복사한 표가 본문에 들어가지 않음");
+        box.CaretPosition = box.Document.ContentEnd; box.CaretPosition.InsertTextInRun("늦어도 금요일까지 부탁드립니다.");
+        check(box.HasTable && box.Document.Blocks.OfType<Table>().Single().RowGroups[0].Rows.Count == 5, "본문의 표 줄 수가 다름");
+        check(MessageFormatRules.Valid(box.Formatting, box.Text) && box.Text.Contains("\n학년\t인원\t준비물\t담당\n"), "예전 프로그램에 보일 글자가 다름: " + box.Text.Replace("\t", "<T>").Replace("\n", "<N>"));
+        // Typing in a cell, then a row more and a row less.
+        var table = box.Document.Blocks.OfType<Table>().Single(); table.RowGroups[0].Rows[4].Cells[3].Blocks.OfType<Paragraph>().Single().Inlines.Add(new Run(" (부장)"));
+        box.Change(table, m => m.InsertRow(5)); table = box.Document.Blocks.OfType<Table>().Single(); check(table.RowGroups[0].Rows.Count == 6, "줄 추가 실패");
+        box.Change(table, m => m.DeleteRow(5)); table = box.Document.Blocks.OfType<Table>().Single();
+        check(table.RowGroups[0].Rows.Count == 5 && box.Text.Contains("가상교사 셋 (부장)"), "줄 삭제 뒤 칸의 글이 사라짐");
+        compose.UpdateLayout(); MessageTables.Fit(box); compose.UpdateLayout(); SavePreview(compose, Path.Combine(directory, "compose-table-preview.png"));
+        // The size chooser of an empty table, and what right-click offers inside a table.
+        box.CaretPosition = table.RowGroups[0].Rows[1].Cells[0].ContentStart; var menu = box.Menu();
+        check(new[] { "위에 줄 추가", "표 삭제" }.All(h => menu.Items.OfType<MenuItem>().Any(i => Equals(i.Header, h))), "표 안 오른쪽 클릭 메뉴가 없음: " + string.Join(", ", menu.Items.OfType<MenuItem>().Select(i => i.Header)));
+        menu.PlacementTarget = box; menu.IsOpen = true; await Task.Delay(400); SaveElement(menu, Path.Combine(directory, "table-menu-preview.png")); menu.IsOpen = false;
+        var picker = MessageTables.Picker(compose.TableButton, (_, _) => { }); picker.IsOpen = true; await Task.Delay(400); SaveElement((FrameworkElement)picker.Child, Path.Combine(directory, "table-picker-preview.png")); picker.IsOpen = false;
+        // Speed: tables from a usual size to the largest a message takes are pasted, typed after and opened as received.
+        var speeds = new List<string>(); var slow = "";
+        foreach (var (height, across) in new[] { (8, 4), (30, 6), (50, 10) })
+        {
+            var rows = string.Concat(Enumerable.Range(0, height).Select(r => "<tr>" + string.Concat(Enumerable.Range(0, across).Select(c => $"<td>{r + 1}번 가상{c}</td>")) + "</tr>"));
+            var big = new MessageEditor { Width = 700, Height = 400 }; var host = new Window { Content = big, Width = 760, Height = 460, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -4000, Top = -4000 }; host.Show();
+            var clock = System.Diagnostics.Stopwatch.StartNew(); check(big.Insert(MessageEditor.Copied(Html("<table>" + rows + "</table>"))!), "표가 들어가지 않음"); host.UpdateLayout(); var pasted = clock.ElapsedMilliseconds;
+            big.CaretPosition = big.Document.ContentEnd; clock.Restart();
+            for (var i = 0; i < 10; i++) { big.CaretPosition.InsertTextInRun("가"); host.UpdateLayout(); }
+            var typed = clock.ElapsedMilliseconds / 10.0;
+            var cell = big.Document.Blocks.OfType<Table>().Single().RowGroups[0].Rows[0].Cells[0].ContentEnd.GetInsertionPosition(LogicalDirection.Backward); clock.Restart();
+            for (var i = 0; i < 10; i++) { cell.InsertTextInRun("가"); host.UpdateLayout(); }
+            var inCell = clock.ElapsedMilliseconds / 10.0; clock.Restart();
+            var receiver = new MessageBody(); host.Content = receiver; receiver.SetFormattedText(big.Text, big.Formatting); host.UpdateLayout(); var opened = clock.ElapsedMilliseconds; host.Close();
+            if (height * across <= 180 && Math.Max(typed, inCell) > 100) slow += $" {height}x{across} {Math.Max(typed, inCell):0}ms";
+            speeds.Add($"{height}x{across}: paste {pasted} ms, key after {typed:0} ms, key in cell {inCell:0} ms, open {opened} ms");
+        }
+        File.WriteAllLines(Path.Combine(directory, "table-speed.txt"), speeds);
+        check(slow.Length == 0, "보통 크기 표에서 글자 하나 치는 데 0.1초가 넘음:" + slow);
+        { var full = new MessageEditor(); full.InsertTable(10, 10); var five = full.Text; check(!full.Insert(MessageEditor.Copied(Html("<table>" + string.Concat(Enumerable.Repeat("<tr>" + string.Concat(Enumerable.Repeat("<td>가</td>", 10)) + "</tr>", 41)) + "</table>"))!) && full.Text == five, "표를 합쳐 500칸이 넘어도 들어감"); }
+        // Too large: nothing goes in and the window says what to do instead.
+        var before = box.Text; var huge = MessageEditor.Copied(Html("<table>" + string.Concat(Enumerable.Repeat("<tr><td>가</td><td>나</td></tr>", 300)) + "</table>"))!;
+        check(!box.Insert(huge) && box.Text == before, "너무 큰 표가 일부만 들어감");
+        // Kept as a draft and opened again.
+        var kept = new MessageEditor(); kept.Load(box.Text, box.Formatting); check(kept.Formatting.Runs.Single(r => r.Table is not null).Text == box.Formatting.Runs.Single(r => r.Table is not null).Text, "임시저장을 다시 열면 표가 달라짐");
+        // An empty table from the toolbar, removed again.
+        var blank = new MessageEditor(); blank.InsertTable(3, 4); check(blank.Document.Blocks.OfType<Table>().Single().RowGroups[0].Rows.All(r => r.Cells.Count == 4) && MessageTables.At(blank.CaretPosition) is not null, "빈 표가 들어가지 않거나 커서가 첫 칸에 없음");
+        blank.Change(blank.Document.Blocks.OfType<Table>().Single(), m => m.RowCount = 0); check(!blank.HasTable && blank.Text.Trim().Length == 0, "표 삭제 실패");
+        blank.InsertTable(2, 2); check(!blank.Insert(MessageEditor.Copied(Html("<table>" + string.Concat(Enumerable.Repeat("<tr><td>" + new string('가', 300) + "</td></tr>", 100)) + "</table>"))!), "20,000자를 넘는 표가 들어감");
+        compose.SendButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); for (var i = 0; i < 100 && compose.IsVisible; i++) await Task.Delay(100);
+        check(!compose.IsVisible, "표 넣은 메시지 전송 실패: " + compose.Feedback.Text);
+
+        var sent = (await Api.Get<MessageItem[]>("api/messages?box=received")).First(m => m.Title == "표 확인" || Archive.Load(m.Id)?.Message.Title == "표 확인");
+        var inbox = OpenMailbox("received"); await inbox.Reload(); await inbox.ShowMessage(sent.Id);
+        var shown = inbox.DetailBody.Document.Blocks.OfType<Table>().SingleOrDefault(); check(shown is not null && shown.RowGroups[0].Rows.Count == 5, "받은 메시지에 표가 보이지 않음");
+        var read = MessageTables.Read(shown!); var title = read.Cells[0];
+        check(title is { Columns: 4, Align: "center", Fill: "#DDEBF7" } && title.Pieces.All(p => p.Mark.Bold) && read.Cells.Single(c => c.Text == "1학년").Rows == 2 && read.Cells.Single(c => c.Text == "32").Pieces[0].Mark.Color == "#FF0000", "합친 칸·배경·굵기·글자 색이 다름");
+        check(shown!.RowGroups[0].Rows[4].Cells[2].Blocks.OfType<Paragraph>().Single().Inlines.OfType<Hyperlink>().Any(), "표 안의 주소가 링크가 되지 않음");
+        inbox.UpdateLayout(); MessageTables.Fit(inbox.DetailBody); inbox.UpdateLayout(); SavePreview(inbox, Path.Combine(directory, "mailbox-table-preview.png"));
+        var narrow = inbox.Width; inbox.Width = inbox.MinWidth > 0 ? inbox.MinWidth : 700; inbox.UpdateLayout(); await Task.Delay(200); MessageTables.Fit(inbox.DetailBody); inbox.UpdateLayout(); SavePreview(inbox, Path.Combine(directory, "mailbox-table-narrow-preview.png")); inbox.Width = narrow;
+        var copied = TableModel.FromHtml(TableModel.ClipboardHtml(read.ToHtml()))!.Single().Table!; check(copied.Cells.Count == read.Cells.Count && copied.Cells.Zip(read.Cells).All(p => p.First.Text == p.Second.Text), "받은 표를 복사하면 내용이 달라짐");
+
+        // Forwarding keeps the table; the look of the rest goes along.
+        var had = SessionWindows.OfType<ComposeWindow>().ToHashSet(); inbox.ForwardButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ComposeWindow? forward = null; for (var i = 0; i < 50 && forward is null; i++) { await Task.Delay(100); forward = SessionWindows.OfType<ComposeWindow>().FirstOrDefault(w => !had.Contains(w)); }
+        check(forward is not null && forward.BodyBox.HasTable && forward.BodyBox.Text.Contains("전달한 메시지") && forward.BodyBox.Text.Contains("가상교사 셋 (부장)"), "전달하면 표가 사라짐");
+        forward!.UpdateLayout(); MessageTables.Fit(forward.BodyBox); forward.UpdateLayout(); SavePreview(forward, Path.Combine(directory, "forward-table-preview.png"));
+        forward.BodyBox.Clear(); forward.TitleBox.Text = ""; forward.Close();
+        // A table with many narrow columns gets a sideways scroll bar instead of one letter per line.
+        inbox.DetailBody.SetFormattedText(Wide().Text, new MessageFormat([new MessageRun(Wide().Text, Table: Wide().Table)])); inbox.UpdateLayout(); MessageTables.Fit(inbox.DetailBody); inbox.UpdateLayout();
+        check(inbox.DetailBody.Document.PageWidth > inbox.DetailBody.ViewportWidth && inbox.DetailBody.HorizontalScrollBarVisibility == ScrollBarVisibility.Auto, "칸이 많은 표에 가로 스크롤이 없음");
+        SavePreview(inbox, Path.Combine(directory, "mailbox-table-wide-preview.png")); inbox.Close();
+        static void SaveElement(FrameworkElement element, string path)
+        {
+            var image = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(element.ActualWidth * 2), (int)Math.Ceiling(element.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32); image.Render(element);
+            var png = new System.Windows.Media.Imaging.PngBitmapEncoder(); png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image)); using var file = File.Create(path); png.Save(file);
+        }
+        static (string Text, MessageTable Table) Wide() { var m = TableModel.Empty(4, 20); foreach (var c in m.Cells) c.Pieces.Add(new TableModel.Piece(c.Row == 0 ? c.Column + 1 + "번" : "가상" + c.Column, new MessageMark(0))); return m.ToMessage(); }
+    }
     async Task VerifyMessageExtras(string directory)
     {
         void Check(bool ok, string what) { if (!ok) throw new InvalidOperationException(what); }
@@ -57,6 +144,8 @@ public partial class MainWindow
         Check(shown is not null, "받은 메시지에 그림이 보이지 않음");
         Check(inbox.DetailBody.Document.Blocks.OfType<Paragraph>().SelectMany(p => p.Inlines).OfType<Hyperlink>().Any(l => l.NavigateUri?.AbsoluteUri == "https://school.example.kr/plan"), "받은 메시지의 주소가 링크가 되지 않음");
         inbox.UpdateLayout(); SavePreview(inbox, Path.Combine(directory, "mailbox-picture-preview.png")); inbox.Close();
+
+        await VerifyTables(directory, Check);
 
         // The sender hears who read it: another teacher opens the message on their own PC.
         var readerAccount = (await Api.Get<UserInfo[]>("api/admin/users")).First(u => u.Active && u.Id != self);

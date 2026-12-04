@@ -160,9 +160,10 @@ public sealed class Store : IDisposable
         using var source = Open();
         var path = Path.Combine(directory, $"school-{DateTime.UtcNow:yyyyMMdd}.db");
         BackendDatabase.Backup(source,path);
-        if (AttachmentBackupEnabled) AttachmentBackup.Copy(source, Files, directory, false);
         foreach (var file in Directory.EnumerateFiles(directory, "school-*.db"))
             if (File.GetLastWriteTimeUtc(file) < DateTime.UtcNow.AddDays(-14)) File.Delete(file);
+        // Last, since it fails (after copying the rest) when an original is missing.
+        if (AttachmentBackupEnabled) AttachmentBackup.Copy(source, Files, directory, false);
         }
     }
 }

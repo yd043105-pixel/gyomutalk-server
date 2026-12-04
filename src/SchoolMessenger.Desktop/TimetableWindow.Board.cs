@@ -23,6 +23,8 @@ public sealed partial class TimetableWindow
     DateTime boardWeek;
     TimetableSwapPlan? boardPlan;
     readonly List<BoardMove> boardMoves = [];
+    // Swaps moved on the board but not sent.
+    public bool Unsaved => boardMoves.Count > 0;
     readonly Dictionary<TimetablePosition, Border> boardCells = [];
     Dictionary<TimetablePosition, TimetableSwapOption> boardOptions = [];
     TimetablePlanSlot? boardPick;
@@ -778,9 +780,14 @@ public sealed partial class TimetableWindow
         if (boardPlan is null || boardCells.Count == 0) throw new InvalidOperationException("수업 교체 표가 비어 있습니다.");
         var today = DateTime.UtcNow.AddHours(9).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         // Today's lessons that have already begun offer nothing, so the first lesson with a clean trade is taken.
+        // On a Friday afternoon every lesson of this week has begun, so the next week is tried as well.
         TimetablePlanSlot? pick = null;
-        foreach (var mine in boardPlan.Slots.Where(s => s.Mine && string.CompareOrdinal(s.Position.Date, today) >= 0).OrderBy(s => s.Position.Date).ThenBy(s => s.Position.Period).Take(12).ToArray())
-        { await BoardPickLesson(mine); if (boardOptions.Values.Any(o => !o.Overlap)) { pick = mine; break; } }
+        for (var week = 0; week < 2 && pick is null; week++)
+        {
+            if (week > 0) { BoardClearPick(); boardWeek = boardWeek.AddDays(7); await Board(); UpdateLayout(); }
+            foreach (var mine in boardPlan!.Slots.Where(s => s.Mine && string.CompareOrdinal(s.Position.Date, today) >= 0).OrderBy(s => s.Position.Date).ThenBy(s => s.Position.Period).Take(12).ToArray())
+            { await BoardPickLesson(mine); if (boardOptions.Values.Any(o => !o.Overlap)) { pick = mine; break; } }
+        }
         if (pick is null) { capture("timetable-board"); await Load(); return; }
         if (boardOptions.Keys.Any(p => string.CompareOrdinal(p.Date, today) < 0 || p.ClassId != pick.Position.ClassId)) throw new InvalidOperationException("지난 수업이나 다른 학급이 교체 대상으로 표시되었습니다.");
         UpdateLayout(); capture("timetable-board");

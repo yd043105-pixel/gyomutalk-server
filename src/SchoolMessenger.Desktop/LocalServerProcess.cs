@@ -23,6 +23,13 @@ internal sealed class LocalServerProcess(string root,string service)
     // Started here and not stopped on purpose since: a server that is wanted but no longer running stopped by itself.
     public bool Wanted{get;private set;}
     public void GiveUp()=>Wanted=false;
+    // Between the stop signal and the end of the server, for the status shown.
+    public bool Stopping{get;private set;}
+    // Still stopping when the wait ended: the caller wants it back, so it is started again once it is down.
+    public bool StoppedLate{get;private set;}
+    public void StartWhenStopped(){if(Running)Wanted=StoppedLate=true;}
+    // The server itself drops unfinished transfers after ten seconds (Program.cs); the rest is time for a slow PC.
+    const int StopSeconds=120;
     // Verification only: ends the server the way a crash would, without the stop signal.
     internal void Crash(){if(Running)child!.Kill(true);}
     public string Output{get{lock(output)return string.Join("\n",output);}}
@@ -32,7 +39,7 @@ internal sealed class LocalServerProcess(string root,string service)
     {
         if(Running)throw new InvalidOperationException("이미 이 프로그램에서 가동 중입니다.");
         if(!Installed)throw new InvalidOperationException("선택한 서버 역할이 설치되지 않았습니다.");
-        child?.Dispose();child=null;signal?.Dispose();signal=null;lock(output)output.Clear();
+        StoppedLate=false;child?.Dispose();child=null;signal?.Dispose();signal=null;lock(output)output.Clear();
         var start=new ProcessStartInfo(file){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(Executable)!,RedirectStandardOutput=true,RedirectStandardError=true};
         foreach(var key in start.Environment.Keys.Where(k=>new[]{"School__","Portal__","Announcements__","FeedbackMail__","Feedback__","Operations__","Registration__"}.Any(prefix=>k.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))).ToArray())start.Environment.Remove(key);
         return start;
@@ -120,8 +127,9 @@ internal sealed class LocalServerProcess(string root,string service)
     {
         Wanted=false;
         if(!Running)return;if(production)EnsureNoScheduledOwner(service);signal!.Set();
-        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(StopSeconds));Stopping=true;
         try{await child!.WaitForExitAsync(timeout.Token);child.WaitForExit();}
-        catch(OperationCanceledException){throw new InvalidOperationException("파일 작업을 마무리하는 중입니다. 강제 종료하지 않고 잠시 더 기다려 주세요.");}
+        catch(OperationCanceledException){throw new InvalidOperationException("서버가 2분이 지나도 멈추지 않았습니다. 강제로 끄지 않았으니, ‘중지됨’으로 바뀔 때까지 기다린 뒤 다시 시도하세요.");}
+        finally{Stopping=false;}
     }
 }

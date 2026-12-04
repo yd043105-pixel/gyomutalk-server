@@ -5,7 +5,17 @@ namespace SchoolMessenger.Shared;
 
 public static class OperationsCommand
 {
+    // Read by the administrator program, always as UTF-8 whatever the console uses.
+    static void Report(string mark, string text) { using var error = Console.OpenStandardError(); error.Write(System.Text.Encoding.UTF8.GetBytes("\n" + mark + text.ReplaceLineEndings(" ") + "\n")); }
     public static bool TryRun(IConfiguration config, string prefix, string database)
+    {
+        // A lost attachment stays recorded as a failed backup, but an update goes on: the rest has been copied.
+        var allowMissing = Environment.GetCommandLineArgs().Contains("--allow-missing-attachments");
+        try { return Run(config, prefix, database); }
+        catch (MissingAttachmentException e) when (allowMissing) { Report("BACKUP-WARNING:", e.Message); return true; }
+        catch (Exception e) when (allowMissing) { Report("BACKUP-ERROR:", e.Message); throw; }
+    }
+    static bool Run(IConfiguration config, string prefix, string database)
     {
         var args = Environment.GetCommandLineArgs();
         var backup = args.Contains("--operations-backup"); var restore = args.Contains("--operations-restore-attachments");

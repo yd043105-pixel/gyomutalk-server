@@ -12,7 +12,7 @@ using SchoolMessenger.Contracts;
 
 namespace SchoolMessenger.Desktop;
 
-public sealed partial class TimetableWindow:Window
+public sealed partial class TimetableWindow:Window,IUnsaved
 {
     readonly Api api;readonly Func<string,bool> feature;readonly MainWindow main;
     readonly StackPanel body=new(){Margin=new Thickness(16)};

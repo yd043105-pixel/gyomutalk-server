@@ -47,6 +47,8 @@ if (builder.Configuration["School:CertificateThumbprint"] is { Length: > 0 } thu
     builder.WebHost.ConfigureKestrel(o => o.ConfigureHttpsDefaults(https => https.ServerCertificate = certificate));
 }
 builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(o => o.MultipartBodyLengthLimit = 105L * 1024 * 1024);
+// A stop waits at most ten seconds for transfers under way (the default is thirty), then closes them; the PC sends again.
+builder.Services.Configure<HostOptions>(o=>o.ShutdownTimeout=TimeSpan.FromSeconds(10));
 builder.Services.AddSingleton<Store>();
 builder.Services.AddSingleton<AttachmentPolicy>();
 builder.Services.AddSingleton<ServerDiscovery>();

@@ -44,6 +44,7 @@
        <Button Content="S" ToolTip="취소선" Click="StrikeText" Focusable="False" Style="{StaticResource FormatButton}" Margin="0,0,8,0"/>
        <ComboBox x:Name="ColorChoice" MinWidth="92" FontSize="12" ToolTip="글자 색" SelectionChanged="ColorChanged" Margin="0,0,4,0"/>
        <ComboBox x:Name="HighlightChoice" MinWidth="92" FontSize="12" ToolTip="배경 강조" SelectionChanged="HighlightChanged" Margin="0,0,4,0"/>
+       <Button x:Name="TableButton" Content="표" ToolTip="빈 표 넣기 · 한글이나 엑셀에서 복사한 표는 Ctrl+V로 넣습니다" AutomationProperties.Name="표 넣기" Click="AddTable" Focusable="False" Style="{StaticResource FormatButton}" FontSize="12"/>
        <Button Content="지우기" ToolTip="선택한 글자의 서식 지우기" Click="ClearFormatting" Focusable="False" Style="{StaticResource FormatButton}" FontSize="12"/>
       </WrapPanel>
      </Border>

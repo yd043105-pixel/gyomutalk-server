@@ -242,7 +242,10 @@ public partial class MailboxWindow : Window
     async void Forward(object sender, RoutedEventArgs e)
     {
         if (detail is null) return; var m = detail.Message;
-        await main.WriteMessage(title: SchoolMessenger.Shared.MessageText.ForwardTitle(m.Title), forwardBody: string.Join(Environment.NewLine, "", "", "---------- 전달한 메시지 ----------", "보낸 사람: " + m.SenderName, "제목: " + m.Title, "", m.Body));
+        var head = string.Join('\n', "", "", "---------- 전달한 메시지 ----------", "보낸 사람: " + m.SenderName, "제목: " + m.Title, "", "");
+        // Tables and the look of the text go along; a picture stays with the original like the other attachments.
+        var look = m.Format is not null && SchoolMessenger.Contracts.MessageFormatRules.Valid(m.Format, m.Body) ? new SchoolMessenger.Contracts.MessageFormat([new(head), .. m.Format.Runs.Select(r => r with { Image = null })]) : null;
+        await main.WriteMessage(title: SchoolMessenger.Shared.MessageText.ForwardTitle(m.Title), forwardBody: head + m.Body, forwardFormat: look);
     }
     async void Recall(object sender,RoutedEventArgs e)
     {

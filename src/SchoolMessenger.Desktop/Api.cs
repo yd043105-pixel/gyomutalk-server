@@ -225,6 +225,8 @@ public record MessageContent(string Id, string SenderId, string SenderName, stri
 public record Attachment(string Id, string Name, long Size, long ExpiresAt = 0, bool Expired = false)
 {
     public bool Available => !Expired;
+    // A picture up to 10MB is shown as the picture itself in a chat, without its name and button.
+    [System.Text.Json.Serialization.JsonIgnore] public bool Preview => Size <= 10 * 1_048_576 && MessagePictures.IsPicture(Name);
     public string Description => Expired ? $"{Name} · 보관 기간 만료" : $"{Name} · {SizeText(Size)}";
     // Rounded up so a small file never reads as 0KB; the same wording as the compose window.
     public static string SizeText(long bytes) => bytes < 1_048_576 ? Math.Max(1, (bytes + 1023) / 1024) + "KB" : (bytes / 1_048_576.0).ToString("0.#") + "MB";

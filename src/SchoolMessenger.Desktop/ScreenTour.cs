@@ -144,7 +144,7 @@ sealed class ScreenTour(string folder)
             case "tab":((TabItem)e).IsSelected=true;break;
             case "item":
                 if(e is ListBoxItem row)row.IsSelected=true;else if(e is TreeViewItem node){node.IsSelected=true;node.IsExpanded=true;}else if(e is DataGridRow line)line.IsSelected=true;
-                e.RaiseEvent(Mouse(Control.MouseDoubleClickEvent));(ItemsControl.ItemsControlFromItemContainer(e) as Control)?.RaiseEvent(Mouse(Control.MouseDoubleClickEvent));break;
+                e.RaiseEvent(Mouse(Control.MouseDoubleClickEvent));{var twice=Mouse(Control.MouseDoubleClickEvent);twice.Source=e;(ItemsControl.ItemsControlFromItemContainer(e) as Control)?.RaiseEvent(twice);}break;
             case "hand":e.RaiseEvent(Mouse(System.Windows.Input.Mouse.MouseDownEvent));e.RaiseEvent(Mouse(System.Windows.Input.Mouse.MouseUpEvent));break;
             case "menu":e.ContextMenu!.PlacementTarget=e;e.ContextMenu.IsOpen=true;break;
         }

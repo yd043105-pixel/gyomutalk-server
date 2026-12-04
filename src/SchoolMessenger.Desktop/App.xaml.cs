@@ -66,7 +66,7 @@ public partial class App : System.Windows.Application
             var show=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,@"Local\YeoyangSchoolMessenger.Show."+key);
             teacherExclusive=new System.Threading.Mutex(true,@"Local\YeoyangSchoolMessenger.Exclusive."+key,out var first);
             if(!first&&!e.Args.Any(a=>a.StartsWith("--verify",StringComparison.Ordinal))){if(!e.Args.Contains("--startup"))show.Set();show.Dispose();Shutdown();return;}
-            var main=new MainWindow();MainWindow=main;main.Show();
+            EscClose.Register();var main=new MainWindow();MainWindow=main;main.Show();
             new System.Threading.Thread(()=>{while(show.WaitOne())Dispatcher.Invoke(main.ShowWindow);}){IsBackground=true}.Start();
         }
         // Test runs point SCHOOL_UI_LOCALDIR at a throwaway folder; they must not pop the real update check on the desktop.

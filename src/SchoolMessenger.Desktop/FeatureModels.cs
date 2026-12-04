@@ -37,6 +37,8 @@ public record ChatEntry(long Sequence, string Id, string SenderId, string Sender
     // The signed-in teacher; their own messages sit on the right like in other messengers.
     public static string? Me { get; set; }
     public bool Mine => SenderId == Me;
+    // Pictures sent without words: the server's stand-in word is not shown above them.
+    [System.Text.Json.Serialization.JsonIgnore] public bool OnlyPictures => Body == "첨부파일" && Attachments.Length > 0 && Attachments.All(a => a.Preview);
     public override string ToString() => $"{Heading}: {Body}";
     [System.Text.Json.Serialization.JsonIgnore] public string Initial => Avatar.Initial(SenderName);
     [System.Text.Json.Serialization.JsonIgnore] public System.Windows.Media.Brush AvatarBack => Avatar.Back(SenderName);

@@ -87,12 +87,25 @@ static class Downloads
     // The folder button beside a received file: shows that file in the folder when it was already saved there.
     internal static void ShowFile(Attachment? file) => ShowInFolder(file is null ? null : Path.Combine(Folder, CleanName(file.Name)));
 
-    internal static async Task<string?> SaveAs(Window owner, Api api, Attachment file)
+    internal static async Task<string?> SaveAs(Window owner, Api api, Attachment file) =>
+        AskPath(owner, file.Name) is { } path && await AttachmentTransferWindow.Save(owner, api, file.Id, path) ? path : null;
+
+    internal static string? AskPath(Window owner, string name)
     {
         Directory.CreateDirectory(Folder);
-        var dialog = new Microsoft.Win32.SaveFileDialog { FileName = CleanName(file.Name), InitialDirectory = Folder };
-        if (dialog.ShowDialog(owner) != true) return null;
-        return await AttachmentTransferWindow.Save(owner, api, file.Id, dialog.FileName) ? dialog.FileName : null;
+        var dialog = new Microsoft.Win32.SaveFileDialog { FileName = CleanName(name), InitialDirectory = Folder };
+        return dialog.ShowDialog(owner) == true ? dialog.FileName : null;
+    }
+
+    // Where a picture already on this PC goes in the folder; null when the teacher keeps the file already there.
+    internal static string? FolderPath(Window owner, string name)
+    {
+        Directory.CreateDirectory(Folder);
+        var path = Path.Combine(Folder, CleanName(name));
+        if (Directory.Exists(path)) return FreePath(name);
+        if (!File.Exists(path)) return path;
+        return Notice.Choose(owner, $"GyomutalkFiles 폴더에 이름이 같은 파일이 있습니다.\n{Path.GetFileName(path)}\n\n어떻게 할까요?", "같은 이름의 파일",
+            ["취소", "파일명 변경", "덮어쓰기"], 0) switch { 1 => FreePath(name), 2 => path, _ => null };
     }
 
     internal static string Saved(string path) =>
@@ -120,7 +133,7 @@ static class Downloads
     }
 
     // The right-click menu of a received file: the folder (with its path), another place, and the folder itself.
-    internal static ContextMenu Menu(Func<Task> toFolder, Func<Task> saveAs)
+    internal static ContextMenu Menu(Func<Task> toFolder, Func<Task> saveAs, Attachment? shown = null)
     {
         var menu = new ContextMenu();
         var into = new MenuItem();
@@ -134,7 +147,7 @@ static class Downloads
         var other = new MenuItem { Header = "다른 이름으로 저장…" };
         other.Click += async (_, _) => await saveAs();
         var open = new MenuItem { Header = "받은 파일 폴더 열기" };
-        open.Click += (_, _) => OpenFolder();
+        open.Click += (_, _) => { if (shown is null) OpenFolder(); else ShowFile(shown); };
         menu.Items.Add(into); menu.Items.Add(other); menu.Items.Add(new Separator()); menu.Items.Add(open);
         return menu;
     }

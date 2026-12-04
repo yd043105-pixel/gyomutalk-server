@@ -62,6 +62,8 @@ internal static class DesktopUpdater
             Native.win_sparkle_set_can_shutdown_callback(canShutdown);Native.win_sparkle_set_shutdown_request_callback(shutdown);
             Native.win_sparkle_set_user_run_installer_callback(installer);
             Native.win_sparkle_set_error_callback(failed);
+            // Its window waits while the servers stop and back up; Windows must not call that '응답 없음'.
+            if(product=="server")Native.DisableProcessWindowsGhosting();
             Native.win_sparkle_init();initialized=true;
             // Looked for as soon as the program opens, on the sign-in screen, so the offer does not pop up over a name being typed.
             var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
@@ -350,6 +352,7 @@ internal static class DesktopUpdater
     static class Native
     {
         const string Library="WinSparkle.dll";
+        [DllImport("user32.dll")]internal static extern void DisableProcessWindowsGhosting();
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)]internal static extern void win_sparkle_init();
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)]internal static extern void win_sparkle_cleanup();
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl,CharSet=CharSet.Unicode)]internal static extern void win_sparkle_set_app_details(string company,string app,string version);

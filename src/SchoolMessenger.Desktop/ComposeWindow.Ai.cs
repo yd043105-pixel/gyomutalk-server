@@ -52,6 +52,8 @@ public partial class ComposeWindow
         }
         var selection = BodyBox.Selection;
         var whole = selection.IsEmpty;
+        // Rewriting replaces the words it was given, so a table among them would be lost.
+        if (whole ? BodyBox.HasTable : BodyBox.TableSelected) { Feedback.Text = "표는 AI로 다듬지 않습니다. 표를 뺀 글만 골라서 다시 눌러 주세요."; return; }
         var original = (whole ? BodyBox.Text : selection.Text).Trim();
         if (original.Length == 0) { Feedback.Text = "다듬을 글을 먼저 쓰세요."; return; }
         var provider = Ai.InUse!;
