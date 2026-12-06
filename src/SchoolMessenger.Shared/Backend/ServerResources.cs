@@ -43,7 +43,9 @@ public sealed class ServerResources
         {
             if(sample is null||Environment.TickCount64-sampled>=10000){sample=Measure();sampled=Environment.TickCount64;sampledAt=DateTimeOffset.UtcNow;}
             var low=profile=="low-memory";
-            return new{profile,sampledAt,
+            // The server program's own version, shown to administrators in 서버 운영.
+            var version=typeof(ServerResources).Assembly.GetName().Version?.ToString(3);
+            return new{version,profile,sampledAt,
                 limits=new{uploads=low?1:4,downloads=low?2:8,zip=low?1:2,downloadBytesPerSecond=low?(prefix=="Portal"?262144:1048576):0,
                     noticeImageBytes=FilePolicy.MaxNoticeImage,noticeImages=5,retentionDays=30},
                 active=new{uploads,downloads,zips},sample};

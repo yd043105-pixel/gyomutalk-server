@@ -36,6 +36,8 @@ public sealed partial class TimetableWindow
     string[] boardDependencies = [];
     string? boardRequestId;
     string boardReason = "";
+    // Other teachers' lessons 교체 도우미 empties with the teacher's own, sent with the request.
+    TimetablePosition[]? boardVacated;
     double boardScrollX, boardScrollY;
     TextBlock? boardHint;
     ScrollViewer? boardRows;
@@ -54,7 +56,7 @@ public sealed partial class TimetableWindow
         // On a Saturday or Sunday this week's lessons are over, so the board opens on next week.
         var from = selected.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? selected.AddDays(2) : selected;
         boardWeek = from.AddDays(-((int)from.DayOfWeek + 6) % 7);
-        boardMoves.Clear(); boardRequestId = null; boardReason = ""; boardAll = false; boardAssume = false; boardScrollX = boardScrollY = 0;
+        boardMoves.Clear(); boardRequestId = null; boardReason = ""; boardVacated = null; boardAll = false; boardAssume = false; boardScrollX = boardScrollY = 0;
         // The board is wide and tall: a week of periods for every teacher. It takes the room the screen has.
         if (WindowState == WindowState.Normal)
         {
@@ -520,8 +522,8 @@ public sealed partial class TimetableWindow
         {
             boardRequestId ??= NewScheduleId();
             await api.Send<TimetableSwap>(HttpMethod.Post, "api/timetable/swaps",
-                new TimetableSwapCreate(boardRequestId, boardPlan!.Revision, BoardExchanges!, boardDependencies, boardReason));
-            boardMoves.Clear();
+                new TimetableSwapCreate(boardRequestId, boardPlan!.Revision, BoardExchanges!, boardDependencies, boardReason, boardVacated));
+            boardMoves.Clear(); boardVacated = null;
             await SwapQueue();
             feedback.Text = "교체 신청을 접수했습니다. 시간표 담당자가 승인하면 시간표에 반영되고 관련 선생님께 알림이 갑니다.";
         });
@@ -575,7 +577,9 @@ public sealed partial class TimetableWindow
         var rules = await api.Get<TimetableBundleRule[]>("api/timetable/bundle-rules");
         var lessons = await api.Get<TimetableBaseLesson[]>("api/timetable/base-lessons");
         var history = await api.Get<JsonElement[]>("api/timetable/history");
-        SchedulePage("기초시간표 · 묶음수업");
+        setup = await api.Get<JsonElement>("api/timetable/setup");
+        var kept = KeptSubjects ?? [];
+        SchedulePage("기초시간표 · 묶음수업", guide: true);
 
         var basePanel = new StackPanel();
         basePanel.Children.Add(AdminUi.Heading("기초시간표", 15));
@@ -633,6 +637,23 @@ public sealed partial class TimetableWindow
         basePanel.Children.Add(baseActions);
         var baseCard = AdminUi.Card(basePanel, 18); baseCard.Margin = new Thickness(0, 4, 0, 12); body.Children.Add(baseCard);
 
+        // 교체하지 않는 과목·시간: what stays where the school put it (creative activities), kept out of trades and bundles.
+        if (KeptSubjects is not null && setup.TryGetProperty("fixedTimes", out var keptTimes))
+        {
+            var keptRow = new DockPanel();
+            var change = new Button { Content = "정하기", MinWidth = 88, VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(change, Dock.Right);
+            System.Windows.Automation.AutomationProperties.SetName(change, "교체하지 않는 과목·시간 정하기");
+            change.Click += async (_, _) => await Run(() => KeptEditor(BaseEditor)); keptRow.Children.Add(change);
+            var keptText = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+            keptText.Children.Add(AdminUi.Heading("교체하지 않는 과목·시간", 15));
+            var keptLine = AdminUi.Label((kept.Length == 0 ? "과목 없음" : string.Join("·", kept)) + $" · 시간 {keptTimes.GetArrayLength()}곳", "Muted", 12);
+            keptLine.Margin = new Thickness(0, 6, 0, 0); keptLine.TextTrimming = TextTrimming.CharacterEllipsis; keptLine.TextWrapping = TextWrapping.NoWrap; keptLine.ToolTip = keptLine.Text;
+            keptText.Children.Add(keptLine);
+            var keptAbout = AdminUi.Label("이 과목은 선생님들의 교체 신청과 묶음수업 목록에서 빠집니다. 시간표에는 그대로 보입니다.", "Faint", 12); keptAbout.Margin = new Thickness(0, 2, 0, 0);
+            keptText.Children.Add(keptAbout); keptRow.Children.Add(keptText);
+            var keptCard = AdminUi.Card(keptRow, 18); keptCard.Margin = new Thickness(0, 0, 0, 12); body.Children.Add(keptCard);
+        }
+
         var bundlePanel = new StackPanel();
         bundlePanel.Children.Add(AdminUi.Heading("묶음수업", 15));
         var about = AdminUi.Label("여러 반이 같은 시간에 나뉘어 듣는 수업을 묶어 두면, 수업을 교체할 때 그 시간의 수업이 모두 함께 움직입니다.", "Muted", 12);
@@ -682,9 +703,13 @@ public sealed partial class TimetableWindow
             }
             var gradeList = new ListBox { BorderThickness = new Thickness(0) }; System.Windows.Automation.AutomationProperties.SetName(gradeList, "학년");
             var subjectList = new ListBox { BorderThickness = new Thickness(0) }; System.Windows.Automation.AutomationProperties.SetName(subjectList, "과목");
+            var search = new TextBox { MaxLength = 40, Margin = new Thickness(8, 8, 8, 6) }; System.Windows.Automation.AutomationProperties.SetName(search, "과목 찾기");
+            var searchHint = AdminUi.Label("과목 이름이나 초성 (예: ㅎㅂ)", "Faint", 12); searchHint.Margin = new Thickness(18, 12, 0, 0); searchHint.IsHitTestVisible = false; searchHint.VerticalAlignment = VerticalAlignment.Top;
+            var searchField = new Grid(); searchField.Children.Add(search); searchField.Children.Add(searchHint);
+            var subjectPane = new DockPanel(); DockPanel.SetDock(searchField, Dock.Top); subjectPane.Children.Add(searchField); subjectPane.Children.Add(subjectList);
             ScrollViewer.SetHorizontalScrollBarVisibility(subjectList, ScrollBarVisibility.Disabled);
             var classes = new StackPanel { Margin = new Thickness(10, 6, 10, 6) };
-            Pane("1. 학년", gradeList, 0); Pane("2. 과목", subjectList, 2);
+            Pane("1. 학년", gradeList, 0); Pane("2. 과목", subjectPane, 2);
             Pane("3. 분반 · 함께 움직일 반을 체크", new ScrollViewer { Content = classes, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, 4);
             bundlePanel.Children.Add(panes);
 
@@ -734,11 +759,15 @@ public sealed partial class TimetableWindow
                 }
                 save.IsEnabled = chosen.Count >= 2;
             }
+            // Typing narrows the list only; the box itself is left alone so the Korean input method keeps its letters.
             void Subjects()
             {
+                var was = (subjectList.SelectedItem as ListBoxItem)?.Tag as string;
                 subjectList.Items.Clear();
+                var typed = search.Text.Trim();
                 if ((gradeList.SelectedItem as ListBoxItem)?.Tag is int level)
-                    foreach (var subject in lessons.Where(l => l.Grade == level).GroupBy(l => l.Subject).OrderBy(g => g.Key, StringComparer.CurrentCulture))
+                    foreach (var subject in lessons.Where(l => l.Grade == level && !kept.Contains(l.Subject) && (typed.Length == 0 || SubjectSearch.Matches(l.Subject, typed)))
+                                 .GroupBy(l => l.Subject).OrderBy(g => g.Key, StringComparer.CurrentCulture))
                     {
                         var row = new DockPanel();
                         var rooms = AdminUi.Label(subject.Count() + "개 반", "Faint", 12); rooms.Margin = new Thickness(8, 0, 0, 0); DockPanel.SetDock(rooms, Dock.Right); row.Children.Add(rooms);
@@ -746,7 +775,10 @@ public sealed partial class TimetableWindow
                         var item = new ListBoxItem { Content = row, Tag = subject.Key, HorizontalContentAlignment = HorizontalAlignment.Stretch, ToolTip = subject.Key };
                         System.Windows.Automation.AutomationProperties.SetName(item, subject.Key);
                         subjectList.Items.Add(item);
+                        if (subject.Key == was) subjectList.SelectedItem = item;
                     }
+                if (subjectList.Items.Count == 0 && typed.Length > 0)
+                    subjectList.Items.Add(new ListBoxItem { Content = AdminUi.Label($"‘{typed}’에 맞는 과목이 없습니다.", "Faint", 12), IsEnabled = false });
                 Classes();
             }
             foreach (var level in lessons.Select(l => l.Grade).Distinct().Order())
@@ -754,6 +786,7 @@ public sealed partial class TimetableWindow
                 var item = new ListBoxItem { Content = level + "학년", Tag = level }; System.Windows.Automation.AutomationProperties.SetName(item, level + "학년"); gradeList.Items.Add(item);
             }
             gradeList.SelectionChanged += (_, _) => Subjects(); subjectList.SelectionChanged += (_, _) => Classes();
+            search.TextChanged += (_, _) => { searchHint.Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; Subjects(); };
             gradeList.SelectedIndex = 0; Picked();
             var name = new TextBox { MaxLength = 60, Width = 260, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 10) };
             System.Windows.Automation.AutomationProperties.SetName(name, "묶음 이름");
@@ -926,6 +959,23 @@ public sealed partial class TimetableWindow
         }
         var subjects = Under<ListBox>(body).Single(list => System.Windows.Automation.AutomationProperties.GetName(list) == "과목");
         if (subjects.Items.Count == 0) throw new InvalidOperationException("학년을 골라도 과목이 나오지 않습니다.");
+        if (subjects.Items.OfType<ListBoxItem>().Any(item => item.Tag is string s && KeptSubjects?.Contains(s) == true)) throw new InvalidOperationException("교체하지 않는 과목이 묶음수업 과목 목록에 나옵니다.");
+        // 과목 찾기: the first consonants of a subject narrow the list to the subjects that fit, the box keeping what was typed.
+        {
+            const string Initials = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+            var all = subjects.Items.Count; var target = (string)((ListBoxItem)subjects.Items[subjects.Items.Count - 1]).Tag;
+            var typed = string.Concat(target.Replace(" ", "").Select(c => c is >= '가' and <= '힣' ? Initials[(c - '가') / 588] : c));
+            var search = Under<TextBox>(body).Single(box => System.Windows.Automation.AutomationProperties.GetName(box) == "과목 찾기");
+            search.Text = typed; UpdateLayout(); subjects.BringIntoView(new Rect(0, -40, subjects.ActualWidth, subjects.ActualHeight + 48)); UpdateLayout();
+            var shown = subjects.Items.OfType<ListBoxItem>().Select(item => item.Tag as string).ToArray();
+            if (search.Text != typed || !shown.Contains(target) || shown.Any(s => s is null || !SubjectSearch.Matches(s, typed))) throw new InvalidOperationException($"과목 찾기 ‘{typed}’가 {target}을 보여 주지 않거나 맞지 않는 과목을 남깁니다.");
+            capture("timetable-bundle-search");
+            search.Text = "없는과목가나다"; UpdateLayout();
+            if (subjects.Items.OfType<ListBoxItem>().Any(item => item.IsEnabled)) throw new InvalidOperationException("맞는 과목이 없는데 목록에 과목이 남습니다.");
+            search.Text = ""; UpdateLayout();
+            if (subjects.Items.Count != all) throw new InvalidOperationException("과목 찾기를 지워도 과목 목록이 돌아오지 않습니다.");
+            var guide = ScheduleGuide(); guide.Show(); guide.UpdateLayout(); captureWindow(guide, "timetable-guide"); guide.Close();
+        }
         subjects.SelectedIndex = 0; UpdateLayout();
         var rooms = Under<CheckBox>(body).Where(box => box.IsEnabled && box.Content is string label && label.Contains("주 ")).Take(2).ToArray();
         if (rooms.Length < 2) throw new InvalidOperationException("과목을 골라도 분반이 나오지 않습니다.");

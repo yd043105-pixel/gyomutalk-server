@@ -14,6 +14,11 @@ namespace SchoolMessenger.Desktop;
 
 public sealed partial class LocalServerWindow
 {
+    static bool HasText(Window window,string start)
+    {
+        static System.Collections.Generic.IEnumerable<DependencyObject> All(DependencyObject node){yield return node;for(var i=0;i<System.Windows.Media.VisualTreeHelper.GetChildrenCount(node);i++)foreach(var child in All(System.Windows.Media.VisualTreeHelper.GetChild(node,i)))yield return child;}
+        window.UpdateLayout();return All(window).OfType<TextBlock>().Any(t=>t.Text.StartsWith(start,StringComparison.Ordinal));
+    }
     static bool HasButton(Window window,string row)
     {
         static System.Collections.Generic.IEnumerable<DependencyObject> All(DependencyObject node){yield return node;for(var i=0;i<System.Windows.Media.VisualTreeHelper.GetChildrenCount(node);i++)foreach(var child in All(System.Windows.Media.VisualTreeHelper.GetChild(node,i)))yield return child;}
@@ -105,6 +110,8 @@ public sealed partial class LocalServerWindow
                     {
                         for(var i=0;i<60&&!operations.Ready;i++)await Task.Delay(100);
                         Check(operations.Ready&&!System.Windows.LogicalTreeHelper.GetChildren((DockPanel)operations.Content).OfType<TabControl>().Any()&&HasButton(operations,"교내 서버 자동검색")&&HasButton(operations,"서버 PC 자동 구동"),"authenticated operations loads real resource measurements on one page, with each setting as a row of its own");
+                        var expected="서버 프로그램 "+typeof(App).Assembly.GetName().Version!.ToString(3)+"\n";
+                        Check(HasText(operations,expected),"서버 운영 shows the server program version");
                         Capture("server-operations.png",operations);
                     }finally{operations.Close();}
                 }

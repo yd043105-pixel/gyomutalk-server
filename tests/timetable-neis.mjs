@@ -160,6 +160,23 @@ try{
  const requestSwap=async (exchanges,dependencies=[],status=200)=>teacher.request('timetable/swaps','POST',{
   id:uid(),revision:(await plan(teacher,dependencies)).revision,exchanges,dependencies,reason:'출장 일정 조정'
  },status);
+ // 교체하지 않는 과목: creative activities from the start, so a teacher cannot trade Monday's 자율·자치활동; the base timetable
+ // also put Monday 1교시 (every 1st-grade class has it then) into the kept times. The manager clears both for what follows.
+ assert.deepEqual(await teacher.request('timetable/kept-subjects'),['자율·자치활동','자율활동','동아리활동','진로활동']);
+ assert.deepEqual(await duty.request('timetable/fixed-times'),[{weekday:1,period:1,grade:1}]);
+ assert.equal((await plan()).slots.find(s=>s.position.date===mondayText&&s.position.classId===firstClass&&s.position.period===1).fixed,true);
+ await duty.request('timetable/fixed-times','PUT',[]);
+ await requestSwap(simple,[],403);
+ await teacher.request('timetable/kept-subjects','PUT',['국어'],403);
+ assert.deepEqual(await duty.request('timetable/kept-subjects','PUT',['  진로활동 ','진로활동']),['진로활동']);
+ await requestSwap(simple,[],200).then(s=>teacher.request(`timetable/swaps/${s.id}/decision`,'POST',{status:'cancelled'}));
+ check('creative activities stay out of teachers\' trades, their weekly time is kept from the base timetable, and the manager changes the list');
+ // 교체 도우미 may empty a colleague's lesson with the teacher's own: named in vacated, it passes; unnamed, it is refused.
+ const helperDay=dayText(date(1)),theirs=[pair(pos(helperDay,1),pos(helperDay,2))];
+ const asking=async vacated=>teacher.request('timetable/swaps','POST',{id:uid(),revision:(await plan()).revision,exchanges:theirs,dependencies:[],reason:'함께 출장',vacated},vacated.length?200:403);
+ await asking([]);
+ await teacher.request(`timetable/swaps/${(await asking([pos(helperDay,2)])).id}/decision`,'POST',{status:'cancelled'});
+ check('a teacher may empty a colleague\'s lesson only when the request names it');
  await requestSwap([pair(pos(mondayText,1),pos(mondayText,3))],[],403);
  const pendingSwap=await requestSwap(simple);
  const visible=(await homeroom.request('timetable/swaps')).find(s=>s.id===pendingSwap.id);

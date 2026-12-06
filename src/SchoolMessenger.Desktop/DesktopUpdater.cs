@@ -86,7 +86,11 @@ internal static class DesktopUpdater
             {
                 try
                 {
-                    using var outcome=JsonDocument.Parse(File.ReadAllText(result));var success=outcome.RootElement.GetProperty("success").GetBoolean();File.Delete(result);
+                    using var outcome=JsonDocument.Parse(File.ReadAllText(result));File.Delete(result);
+                    // The helper of the version that was running did the install, and up to 0.1.16 it could read the task's
+                    // result while it still said 'running' and report a failure. This program running at the version being
+                    // installed (or newer) means the install went through.
+                    var target=Target();var success=outcome.RootElement.GetProperty("success").GetBoolean()||Arrived(target,typeof(App).Assembly.GetName().Version!.ToString(3));
                     // A version installed automatically once is tried automatically only once; after a failure it is offered instead.
                     if(success)File.Delete(Path.Combine(Folder,"automatic-attempt.txt"));
                     var brief=InstalledBrief();
@@ -272,13 +276,15 @@ internal static class DesktopUpdater
         {Notice.Show(owner,"작성 중인 메시지와 다른 업무 창을 저장하고 닫은 뒤 업데이트를 다시 실행하세요.","업데이트 대기");preparation=null;return false;}
         return prepared=true;
     }
-    static int Install(string verifiedFile)=>Stage(verifiedFile,shown?.Signature??"",false);
-    static int Stage(string verifiedFile,string signature,bool unattended)
+    static int Install(string verifiedFile)=>Stage(verifiedFile,shown?.Signature??"",false,shown?.Version);
+    static int Stage(string verifiedFile,string signature,bool unattended,Version? version)
     {
         // Run a shipped helper after this process exits, avoiding installer file locks.
         try
         {
             if(!prepared)return -1;
+            // Which version is being installed, so the program that opens afterwards can tell whether it arrived.
+            if(version is not null)File.WriteAllText(Path.Combine(Folder,"installing.txt"),version.ToString());
             var cache=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"GyomutalkUpdater",product,Guid.NewGuid().ToString("N"));Directory.CreateDirectory(cache);
             staged=Path.Combine(cache,"update.exe");File.Copy(verifiedFile,staged,false);
             using var payload=File.OpenRead(staged);var hash=Convert.ToHexString(SHA256.HashData(payload));
@@ -310,6 +316,19 @@ internal static class DesktopUpdater
         try{var lines=JsonSerializer.Deserialize<string[]>(File.ReadAllText(path))??[];File.Delete(path);return lines;}
         catch(Exception e)when(e is IOException or UnauthorizedAccessException or JsonException){return [];}
     }
+    // The version the last install was for: written by this program before installing, or by 0.1.16 and earlier only
+    // for an automatic install.
+    static string? Target()
+    {
+        foreach(var name in new[]{"installing.txt","automatic-attempt.txt"})
+        {
+            var path=Path.Combine(Folder,name);
+            try{if(File.Exists(path)){var text=File.ReadAllText(path).Trim();if(name=="installing.txt")File.Delete(path);return text;}}
+            catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
+        }
+        return null;
+    }
+    internal static bool Arrived(string? target,string current)=>Version.TryParse(target,out var wanted)&&Version.TryParse(current,out var now)&&now>=wanted;
     static bool Quiet(){var now=DateTime.Now;return now.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday||now.Hour>=18||now.Hour<7;}
     static bool TriedAutomatically(UpdateOffer offer){try{return File.ReadAllText(Path.Combine(Folder,"automatic-attempt.txt"))==offer.Version.ToString();}catch(Exception e)when(e is IOException or UnauthorizedAccessException){return false;}}
     static bool TaskRegistered()
@@ -341,7 +360,7 @@ internal static class DesktopUpdater
             File.WriteAllText(Path.Combine(Folder,"automatic-attempt.txt"),offer.Version.ToString());
             // Nobody saw the offer window, so its few lines are shown once the new version is running.
             File.WriteAllText(Path.Combine(Folder,"installed-brief.json"),JsonSerializer.Serialize(offer.Brief));
-            if(Stage(file,offer.Signature,true)==1)Quit();else File.Delete(Path.Combine(Folder,"installed-brief.json"));
+            if(Stage(file,offer.Signature,true,offer.Version)==1)Quit();else File.Delete(Path.Combine(Folder,"installed-brief.json"));
         }
         catch(Exception e)when(e is HttpRequestException or TaskCanceledException or IOException or UnauthorizedAccessException){}
         finally{installing=false;if(cache is not null)try{Directory.Delete(cache,true);}catch(Exception e)when(e is IOException or UnauthorizedAccessException){}}

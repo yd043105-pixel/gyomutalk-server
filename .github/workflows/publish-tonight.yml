@@ -1,0 +1,29 @@
+name: Publish tonight's release
+# The release workflow leaves a finished release as a draft. This publishes it at 22:07 in Korea (13:07 UTC), so server
+# PCs install it that night and teacher PCs the next morning, then checks what schools and the download page see.
+# A release started after this time waits for the next night. A failed check mails the repository owner.
+on:
+  schedule:
+    - cron: '7 13 * * *'
+  workflow_dispatch:
+    inputs:
+      check_only:
+        description: Only check the newest public release; publish nothing
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: publish-tonight
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Publish finished drafts and check them
+        run: python3 scripts/Publish-Tonight.py server ${{ inputs.check_only && '--check-only' || '' }}

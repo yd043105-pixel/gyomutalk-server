@@ -41,11 +41,19 @@ public sealed partial class TimetableWindow
         scheduleFooter.Visibility=Visibility.Visible;
     }
 
-    void SchedulePage(string title)
+    // guide: the timetable manager's pages carry 사용 방법 beside the title.
+    void SchedulePage(string title, bool guide = false)
     {
         ResetBody();
         Action("시간표로 돌아가기", Load);
-        var heading = AdminUi.Heading(title, 22); heading.Margin = new Thickness(0, 0, 0, 12); body.Children.Add(heading);
+        var heading = AdminUi.Heading(title, 22); heading.VerticalAlignment = VerticalAlignment.Center;
+        var top = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+        if (guide && CanManageSchedule)
+        {
+            var how = new Button { Content = "사용 방법", VerticalAlignment = VerticalAlignment.Center }; how.SetResourceReference(StyleProperty, "SubtleButton");
+            how.Click += (_, _) => ScheduleGuide().ShowDialog(); DockPanel.SetDock(how, Dock.Right); top.Children.Add(how);
+        }
+        top.Children.Add(heading); body.Children.Add(top);
         body.Children.Add(feedback);
         pageScroll.ScrollToTop();
     }
@@ -74,7 +82,7 @@ public sealed partial class TimetableWindow
         // Seeing the requests here is reading them: the five-minute reminder stops for these.
         var waiting = rows.Where(s => s.Status is "pending" or "review").Select(s => s.Id).ToArray();
         main.MarkSwapsSeen(waiting, waiting);
-        SchedulePage("교체 신청 현황");
+        SchedulePage("교체 신청 현황", guide: true);
         // Page tools sit on one line under the heading instead of stacking full-width rows.
         var tools = new WrapPanel { Margin = new Thickness(0, 8, 0, 4) };
         body.Children.Add(tools);
@@ -99,7 +107,8 @@ public sealed partial class TimetableWindow
         }
         // Weekly times (creative activities) that only the timetable manager trades. A server without them shows no button.
         if (CanManageSchedule && setup.TryGetProperty("fixedTimes", out var fixedTimes) && fixedTimes.ValueKind == JsonValueKind.Array)
-            Tool(fixedTimes.GetArrayLength() == 0 ? "교체하지 않는 시간 정하기" : $"교체하지 않는 시간 {fixedTimes.GetArrayLength()}개", FixedTimesEditor);
+            Tool(KeptSubjects is null ? (fixedTimes.GetArrayLength() == 0 ? "교체하지 않는 시간 정하기" : $"교체하지 않는 시간 {fixedTimes.GetArrayLength()}개")
+                : $"교체하지 않는 과목 {KeptSubjects.Length}개·시간 {fixedTimes.GetArrayLength()}곳", FixedTimesEditor);
         var selectedRequests = new Dictionary<string, CheckBox>();
         if (CanManageSchedule && rows.Any(s => s.Status == "pending"))
         {

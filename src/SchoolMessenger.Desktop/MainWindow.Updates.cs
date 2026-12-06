@@ -140,6 +140,10 @@ public partial class MainWindow
         var stoppedChoice = DesktopUpdater.ShowOffer(this, brief, "0.0.9", "교무톡 관리자", dialog => Dispatcher.BeginInvoke(new Action(() => SavePreview(dialog, "artifacts/update-offer-stopped-preview.png")), System.Windows.Threading.DispatcherPriority.ApplicationIdle), countdown: 2, note: DesktopUpdater.StoppedNote);
         if (stoppedChoice != "install") throw new InvalidOperationException("서버를 멈춘 뒤 업데이트 안내 오류");
         // A server PC installs by itself with nobody watching, so the note afterwards carries the few lines instead.
+        // A failure reported by an older helper is a success when this program already runs the version it installed.
+        if (!DesktopUpdater.Arrived("0.1.18", "0.1.18") || !DesktopUpdater.Arrived("0.1.17", "0.1.18") || DesktopUpdater.Arrived("0.1.19", "0.1.18")
+            || DesktopUpdater.Arrived(null, "0.1.18") || DesktopUpdater.Arrived("", "0.1.18") || DesktopUpdater.Arrived("x", "0.1.18"))
+            throw new InvalidOperationException("업데이트 결과 바로잡기 오류");
         var done = DesktopUpdater.Completed(true, brief.Brief);
         if (!done.Contains("• 첫째 줄") || done.Contains("넷째 줄") || DesktopUpdater.Completed(true, []).Contains("바뀐 내용") || DesktopUpdater.Completed(false, brief.Brief).Contains("첫째 줄"))
             throw new InvalidOperationException("업데이트 완료 안내의 바뀐 내용 오류");

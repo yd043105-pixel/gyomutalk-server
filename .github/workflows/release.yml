@@ -53,7 +53,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Installer upload failed' }
           gh release upload $env:RELEASE_TAG artifacts/appcast.xml --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw 'Feed upload failed' }
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
-            gh release edit $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --draft=false --latest
-            if ($LASTEXITCODE -ne 0) { throw 'Publishing the verified release failed' }
-          }
+          # The draft goes public at 22:00 in Korea (publish-tonight.yml): server PCs update that night, teacher PCs after.

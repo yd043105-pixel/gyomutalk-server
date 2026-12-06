@@ -84,6 +84,47 @@ foreach (var perGrade in new[] { 10, 5 })
             $"{helped,3}/{asked} {(helpTrades.Count == 0 ? 0 : helpTrades.Average()),4:0.0} {sameDay,3}  {Ms(helpTimes),10} | {fixedOk,3}/{tried} {(fixSteps.Count == 0 ? 0 : fixSteps.Average()),4:0.0}  {Ms(fixTimes),10} | " +
             $"{electiveClean / 40.0,5:0.0}/{electiveTangled / 40.0,5:0.0} | {violations.Count}");
     }
+// 4. 교체 도우미 with a colleague (a trip together) and a subject kept out of trades (creative activities): both teachers'
+//    periods empty, plans that move fewer of the others' lessons first, and the kept subject never moves.
+{
+    var school = Generate(5, 28, 4242, monday);
+    var random = new Random(4242);
+    var week0 = school.Data.Slots.Where(s => string.CompareOrdinal(s.Position.Date, monday.AddDays(5).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)) < 0).ToArray();
+    var keep = week0.Select(s => s.Lesson.Subject).Where(s => !s.StartsWith("선택", StringComparison.Ordinal)).Distinct().Order(StringComparer.Ordinal).First();
+    var data = school.Data with { KeptSubjects = [keep] };
+    var violations = new List<string>(); var asked = 0; var helped = 0;
+    var free = week0.Where(s => s.Lesson.Subject != keep && !s.Lesson.Subject.StartsWith("선택", StringComparison.Ordinal)).ToArray();
+    foreach (var slot in Sample(free, 40, random))
+    {
+        var teacher = slot.Lesson.TeacherId;
+        var partner = free.Where(s => s.Position.Date == slot.Position.Date && s.Lesson.TeacherId != teacher).OrderBy(_ => random.Next()).FirstOrDefault();
+        if (partner is null) continue;
+        var vacate = new List<TimetableTime> { new(slot.Position.Date, slot.Position.Period) };
+        if (partner.Position.Period != slot.Position.Period) vacate.Add(new(partner.Position.Date, partner.Position.Period));
+        var mine = new SwapEngine(data with { UserId = teacher, Manager = false }, clock);
+        var result = mine.Suggest(vacate.ToArray(), also: [partner.Lesson.TeacherId]); asked++;
+        if (result.Plans.Length == 0) continue;
+        helped++;
+        for (var i = 1; i < result.Plans.Length; i++)
+            if (result.Plans[i].MovedLessons < result.Plans[i - 1].MovedLessons) violations.Add("도우미: 다른 선생님 수업을 더 많이 옮기는 안이 앞에 옴");
+        foreach (var plan in result.Plans)
+        {
+            Check(data, plan.Exchanges, false, violations, "함께 비우기");
+            Emptied(data, plan.Exchanges, teacher, vacate, violations); Emptied(data, plan.Exchanges, partner.Lesson.TeacherId, vacate, violations);
+            var lessons = data.Slots.ToDictionary(s => s.Position, s => s.Lesson);
+            var others = plan.Exchanges.SelectMany(e => new[] { e.First, e.Second }).Distinct().Count(p => lessons[p].TeacherId != teacher && lessons[p].TeacherId != partner.Lesson.TeacherId);
+            if (others != plan.MovedLessons) violations.Add($"도우미: 옮기는 다른 선생님 수업 수가 틀림({plan.MovedLessons}, 실제 {others})");
+        }
+    }
+    var keptLesson = week0.First(s => s.Lesson.Subject == keep);
+    if (new SwapEngine(data with { UserId = keptLesson.Lesson.TeacherId, Manager = false }, clock).Options(keptLesson.Position).Length > 0) violations.Add("교체하지 않는 과목에 교체 후보가 나옴");
+    if (new SwapEngine(data with { Manager = true }, clock).Options(keptLesson.Position).Length == 0) violations.Add("시간표 담당자도 교체하지 않는 과목을 옮길 수 없음");
+    if (!SubjectSearch.Matches("화법과 작문", "ㅎㅂ") || !SubjectSearch.Matches("화법과 작문", "법과작") || !SubjectSearch.Matches("사회·문화", "ㅁㅎ") || SubjectSearch.Matches("화법과 작문", "ㅈㅎ"))
+        violations.Add("과목 초성 찾기가 틀림");
+    faults += violations.Count;
+    foreach (var v in violations.Distinct().Take(5)) Console.WriteLine("  위반: " + v);
+    Console.WriteLine($"함께 비우기: {helped}/{asked}개 교체안 찾음, 교체하지 않는 과목 ‘{keep}’ · 위반 {violations.Count}");
+}
 Console.WriteLine(faults == 0 ? "PASS 모든 교체안이 독립 검사를 통과했습니다." : $"FAIL 위반 {faults}건");
 return faults == 0 ? 0 : 1;
 
@@ -141,7 +182,8 @@ static (string Start, string End) Times(int grade, int period) { var p = SchoolD
 static bool Fixed(TimetableSwapData data, TimetablePosition p)
 {
     var day = DateOnly.ParseExact(p.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture);
-    return data.FixedTimes.Any(t => t.Weekday == ((int)day.DayOfWeek + 6) % 7 + 1 && t.Period == p.Period && (t.Grade == 0 || data.Grades[p.ClassId] == t.Grade));
+    return data.FixedTimes.Any(t => t.Weekday == ((int)day.DayOfWeek + 6) % 7 + 1 && t.Period == p.Period && (t.Grade == 0 || data.Grades[p.ClassId] == t.Grade)) ||
+        data.KeptSubjects is { } kept && data.Slots.Any(s => s.Position == p && kept.Contains(s.Lesson.Subject));
 }
 
 // ── A made-up school ──

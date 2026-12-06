@@ -15,6 +15,7 @@ public sealed partial class Timetables
         CREATE TABLE IF NOT EXISTS TimetableUnavailable(UserId TEXT NOT NULL, Date TEXT NOT NULL, Period INTEGER NOT NULL, PRIMARY KEY(UserId, Date, Period));
         CREATE TABLE IF NOT EXISTS TimetableSwapRange(Id INTEGER PRIMARY KEY CHECK(Id=1), Weeks INTEGER NOT NULL CHECK(Weeks BETWEEN 0 AND 8));
         CREATE TABLE IF NOT EXISTS TimetableFixedTimes(Id INTEGER PRIMARY KEY CHECK(Id=1), Payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS TimetableKeptSubjects(Id INTEGER PRIMARY KEY CHECK(Id=1), Payload TEXT NOT NULL);
         """);
 
     void MapSwaps(RouteGroupBuilder api)
@@ -33,6 +34,9 @@ public sealed partial class Timetables
         api.MapGet("/fixed-times", async Task<IResult> (HttpContext c) => await WithSchedule(c, () => Results.Ok(FixedTimes)));
         api.MapPut("/fixed-times", (TimetableFixedTime[] request, HttpContext c) =>
             WithSchedule(c, () => SetFixedTimes(request, User(c))));
+        api.MapGet("/kept-subjects", async Task<IResult> (HttpContext c) => await WithSchedule(c, () => Results.Ok(KeptSubjects)));
+        api.MapPut("/kept-subjects", (string[] request, HttpContext c) =>
+            WithSchedule(c, () => SetKeptSubjects(request, User(c))));
         api.MapPut("/unavailable", (TimetableUnavailableUpdate request, HttpContext c) =>
             WithSchedule(c, () => SaveUnavailable(request, User(c))));
         api.MapPost("/swap-suggestions", (TimetableSuggestionRequest request, HttpContext c) =>
@@ -181,12 +185,13 @@ public sealed partial class Timetables
         var uniqueName = UniqueName(user);
         var bundles = projection.Bundles.SelectMany(b => b.Slots.Select(p => (Position: p, b.Name)))
             .ToDictionary(b => b.Position, b => b.Name);
-        var fixedTimes = FixedTimes;
+        var fixedTimes = FixedTimes; var keptSubjects = KeptSubjects;
         var classes = request.Classes?.ToHashSet();
         var slots = projection.Lessons.Where(p => dates.Contains(p.Key.Date) && p.Value.Subject.Length > 0 && classes?.Contains(p.Key.ClassId) != false)
             .OrderBy(p => p.Key.Date).ThenBy(p => p.Value.ClassName).ThenBy(p => p.Key.Period)
             .Select(p => new TimetablePlanSlot(p.Key, p.Value, Owns(p.Value, user, uniqueName),
-                bundles.GetValueOrDefault(p.Key) ?? RuleOf(projection, p.Key.ClassId, p.Value)?.Name, IsFixed(p.Key, projection.Grades, fixedTimes)));
+                bundles.GetValueOrDefault(p.Key) ?? RuleOf(projection, p.Key.ClassId, p.Value)?.Name,
+                IsFixed(p.Key, projection.Grades, fixedTimes) || keptSubjects.Contains(p.Value.Subject)));
         return Results.Ok(new TimetableSwapPlan(Data.Revision, slots.ToArray(), overlaps, UnavailableOn(request.Dates), SwapWeeks));
     }
 
@@ -230,6 +235,41 @@ public sealed partial class Timetables
         times = times.OrderBy(t => t.Weekday).ThenBy(t => t.Period).ThenBy(t => t.Grade).ToArray();
         Data.Execute("INSERT INTO TimetableFixedTimes VALUES(1,$payload) ON CONFLICT(Id) DO UPDATE SET Payload=excluded.Payload", ("$payload", JsonSerializer.Serialize(times)));
         return Results.Ok(FixedTimes);
+    }
+
+    // 교체하지 않는 과목: lessons of these subjects stay where the school put them; only the timetable manager moves them.
+    // Creative activities (by their NEIS names) until the manager changes the list.
+    static readonly string[] ActivitySubjects = ["자율·자치활동", "자율활동", "동아리활동", "진로활동"];
+    internal string[] KeptSubjects => Data.Query("SELECT Payload FROM TimetableKeptSubjects WHERE Id=1",
+        r => JsonSerializer.Deserialize<string[]>(r.GetString(0)) ?? []).DefaultIfEmpty(ActivitySubjects).First();
+    string[] KeptFor(string user) => Manager(user) ? [] : KeptSubjects;
+    static bool KeptAt(SwapProjection projection, TimetablePosition position, string[] kept) =>
+        kept.Length > 0 && projection.Lessons.TryGetValue(position, out var lesson) && kept.Contains(lesson.Subject);
+    IResult SetKeptSubjects(string[]? request, string user)
+    {
+        RequireManager(user);
+        var subjects = (request ?? []).Select(s => s?.Trim() ?? "").Distinct().ToArray();
+        if (subjects.Length > 30 || subjects.Any(s => s.Length is < 1 or > 40)) throw new FilePolicyException("교체하지 않는 과목 이름을 확인하세요(30개까지).");
+        Data.Execute("INSERT INTO TimetableKeptSubjects VALUES(1,$payload) ON CONFLICT(Id) DO UPDATE SET Payload=excluded.Payload", ("$payload", JsonSerializer.Serialize(subjects)));
+        return Results.Ok(KeptSubjects);
+    }
+    // 창체 시간 자동 채우기: a weekday and period in which every class of a grade in a new base timetable has a kept subject
+    // becomes a time kept out of trades, so the board shows it and nothing is traded into it. Returns how many were added.
+    internal int KeepActivityTimes(IEnumerable<TimetableBatch> batches)
+    {
+        var kept = KeptSubjects; var grades = Directory().Classes.ToDictionary(c => c.Id, c => c.Grade); var times = FixedTimes;
+        var found = batches.Where(b => b.Kind == "base" && !b.Withdrawn).SelectMany(b =>
+        {
+            var rooms = b.Cells.Select(c => c.ClassId).Where(grades.ContainsKey).Distinct().GroupBy(id => grades[id]).ToDictionary(g => g.Key, g => g.Count());
+            return b.Cells.Where(c => grades.ContainsKey(c.ClassId) && c.Day is >= 1 and <= 5 && c.Period is >= 1 and <= 12)
+                .GroupBy(c => (c.Day, c.Period, Grade: grades[c.ClassId]))
+                .Where(g => g.All(c => kept.Contains(c.Subject)) && g.Select(c => c.ClassId).Distinct().Count() == rooms[g.Key.Grade])
+                .Select(g => new TimetableFixedTime(g.Key.Day, g.Key.Period, g.Key.Grade));
+        }).Where(t => !times.Contains(t) && !times.Contains(t with { Grade = 0 })).Distinct().ToArray();
+        if (found.Length == 0 || times.Length + found.Length > 60) return 0;
+        var next = times.Concat(found).OrderBy(t => t.Weekday).ThenBy(t => t.Period).ThenBy(t => t.Grade).ToArray();
+        Data.Execute("INSERT INTO TimetableFixedTimes VALUES(1,$payload) ON CONFLICT(Id) DO UPDATE SET Payload=excluded.Payload", ("$payload", JsonSerializer.Serialize(next)));
+        return found.Length;
     }
 
     static IEnumerable<string> DatesOf(TimetableExchange[]? exchanges) =>
@@ -315,7 +355,7 @@ public sealed partial class Timetables
         var slots = projection.Lessons.Where(p => p.Value.Subject.Length > 0)
             .Select(p => new TimetablePlanSlot(p.Key, p.Value, Owns(p.Value, user, uniqueName))).ToArray();
         return new TimetableSwapData(Data.Revision, SwapWeeks, dates, slots, projection.Bundles, projection.Rules, projection.Grades,
-            projection.TeacherIds, FixedTimes, UnavailableOn(dates), user, uniqueName, Manager(user));
+            projection.TeacherIds, FixedTimes, UnavailableOn(dates), user, uniqueName, Manager(user), KeptSubjects);
     }
     SwapEngine Engine(string user, IEnumerable<string> dates, string[]? dependencies) => new(SwapData(user, dates, dependencies));
 
@@ -391,6 +431,9 @@ public sealed partial class Timetables
         var ownPositions = positions.Where(p => projection.Lessons.TryGetValue(p, out var lesson) &&
             lesson.Subject.Length > 0 && Owns(lesson, user, uniqueName)).ToHashSet();
         // The timetable manager arranges trades for anyone; a teacher asks for their own lessons and what is bundled with them.
+        // 교체 도우미 may empty other teachers' lessons with the requester's; the manager reads whose in the reason.
+        if (request.Vacated is { Length: > 12 }) throw new FilePolicyException("함께 비울 수업은 12개까지입니다.");
+        ownPositions.UnionWith((request.Vacated ?? []).Where(p => p is not null && positions.Contains(p) && projection.Lessons.TryGetValue(p, out var lesson) && lesson.Subject.Length > 0));
         var connected = projection.Bundles.Where(b => b.Slots.Any(ownPositions.Contains)).SelectMany(b => b.Slots)
             .Concat(request.Exchanges.Where(e => ownPositions.Contains(e.First) || ownPositions.Contains(e.Second))
                 .SelectMany(e => Closure(projection, e.First, e.Second)).SelectMany(e => new[] { e.First, e.Second }))
@@ -401,8 +444,8 @@ public sealed partial class Timetables
         if (positions.Any(p => Past(p, projection.Grades))) throw new FilePolicyException("이미 시작했거나 지난 수업은 바꿀 수 없습니다.", 409);
         if (positions.Any(p => string.CompareOrdinal(p.Date, SwapWindow().LastOrDefault() ?? "") > 0))
             throw new FilePolicyException("수업 교체는 이번 주부터 2주 뒤까지의 수업만 신청할 수 있습니다.", 409);
-        var fixedTimes = FixedFor(user);
-        if (positions.Any(p => IsFixed(p, projection.Grades, fixedTimes))) throw new FilePolicyException(FixedRefusal, 403);
+        var fixedTimes = FixedFor(user); var kept = KeptFor(user);
+        if (positions.Any(p => IsFixed(p, projection.Grades, fixedTimes) || KeptAt(projection, p, kept))) throw new FilePolicyException(FixedRefusal, 403);
         var weeks = SwapWeeks;
         if (request.Exchanges.Any(e => !Within(e.First, e.Second, weeks)))
             throw new FilePolicyException(weeks == 0 ? "이 학교는 같은 주의 수업끼리만 바꿀 수 있습니다." : $"이 학교는 {weeks}주 안의 수업끼리만 바꿀 수 있습니다.", 409);
@@ -440,6 +483,7 @@ public sealed partial class Timetables
         static string When(TimetablePosition p) => $"{p.Date} {p.Period}교시";
         if (ends.FirstOrDefault(p => Past(p, roster.Grades)) is { } started) return $"{When(started)} 수업이 이미 시작했거나 지났습니다.";
         if (ends.FirstOrDefault(p => IsFixed(p, roster.Grades, FixedFor(swap.Owner))) is { } kept) return $"{When(kept)}는 ‘교체하지 않는 시간’입니다.";
+        if (ends.FirstOrDefault(p => KeptAt(roster, p, KeptFor(swap.Owner))) is { } subject) return $"{When(subject)} {roster.Lessons[subject].Subject} 수업은 ‘교체하지 않는 과목’입니다.";
         return Blocked(roster, swap.Changes, marks) is { } teacher ? $"{teacher} 선생님이 수업할 수 없다고 표시한 시간으로 옮깁니다." : null;
     }
     void RequireApprovable(TimetableSwap[] selected, SwapProjection projection, IEnumerable<string> dates)

@@ -12,7 +12,7 @@ namespace SchoolMessenger.Contracts;
 public sealed record TimetableSwapData(
     long Revision, int SwapWeeks, string[] Dates, TimetablePlanSlot[] Slots, TimetableBundle[] Bundles, TimetableBundleRule[] Rules,
     Dictionary<string, int> Grades, Dictionary<string, string> TeacherIds, TimetableFixedTime[] FixedTimes, TimetableUnavailable[] Unavailable,
-    string UserId, string? UniqueName, bool Manager);
+    string UserId, string? UniqueName, bool Manager, string[]? KeptSubjects = null);
 public sealed record TimetableSwapDataRequest(string[]? Dependencies);
 // 교체 도우미's answer: whole requests that empty the periods, best first, or why none can be looked for.
 public sealed record TimetableSuggestResult(TimetableSuggestion[] Plans, string? Problem = null);
@@ -86,7 +86,9 @@ public sealed class SwapEngine
         return calendar[date] = (day / 7, day);
     }
     // A time kept out of trades: shown to everyone, binding on everyone but the timetable manager.
+    // Kept out of trades: a subject the manager keeps (creative activities) or a weekly time they keep.
     public bool IsFixed(TimetablePosition position) =>
+        Data.KeptSubjects is { Length: > 0 } kept && lessons.TryGetValue(position, out var lesson) && kept.Contains(lesson.Subject) ||
         Data.FixedTimes.Length > 0 && DateOnly.TryParseExact(position.Date, "yyyy-MM-dd", out var day) && Data.FixedTimes.Any(t =>
             t.Weekday == ((int)day.DayOfWeek + 6) % 7 + 1 && t.Period == position.Period && (t.Grade == 0 || Data.Grades.GetValueOrDefault(position.ClassId) == t.Grade));
     bool Kept(TimetablePosition position) => !Data.Manager && (kept.TryGetValue(position, out var known) ? known : kept[position] = IsFixed(position));
@@ -339,13 +341,16 @@ public sealed class SwapEngine
         return best?.Select(m => new TimetableSwapOption(m[0].Second, m)).ToArray() ?? [];
     }
 
-    // 교체 도우미: whole requests that empty the signed-in teacher's lessons in these periods, keep every rule and leave nobody
-    // in two places; the fewest trades first, and same-day before same-week before another week.
-    public TimetableSuggestResult Suggest(TimetableTime[] vacate, long budgetMs = 3000)
+    // 교체 도우미: whole requests that empty the signed-in teacher's lessons in these periods (and those of the teachers named in
+    // also, by TeacherOf), keep every rule and leave nobody in two places. Fewest lessons of other teachers moved first, then
+    // fewest of them disturbed, then same-day before same-week before another week.
+    public TimetableSuggestResult Suggest(TimetableTime[] vacate, long budgetMs = 3000, string[]? also = null)
     {
         var empty = vacate.Select(t => (t.Date, t.Period)).ToHashSet();
+        var others = (also ?? []).ToHashSet();
+        bool Owns(TimetableSlot lesson) => this.Owns(lesson) || others.Contains(TeacherOf(lesson));
         var mine = lessons.Where(l => empty.Contains((l.Key.Date, l.Key.Period)) && Owns(l.Value)).Select(l => l.Key).ToArray();
-        if (mine.Length == 0) return new([], "비울 시간에 선생님의 수업이 없습니다.");
+        if (mine.Length == 0) return new([], others.Count > 0 ? "비울 시간에 고른 선생님들의 수업이 없습니다." : "비울 시간에 선생님의 수업이 없습니다.");
         if (mine.Any(Past)) return new([], "이미 시작했거나 지난 수업은 옮길 수 없습니다.");
         if (mine.Any(Kept)) return new([], "‘교체하지 않는 시간’(창의적 체험활동 등)의 수업은 시간표 담당자만 바꿀 수 있습니다.");
         (List<TimetablePosition>, bool) Problems(HashSet<TimetablePosition> used)
@@ -364,9 +369,13 @@ public sealed class SwapEngine
         // The teacher's own lesson never lands in another period that is to be emptied.
         bool Allowed(TimetablePosition at, TimetablePosition target) => !(empty.Contains((target.Date, target.Period)) && Owns(lessons[at]));
         var search = new Search(this, Problems, Allowed, 40, budgetMs);
-        search.Run(drafted.ToHashSet(), draft.Count, 3);
-        var plans = search.Found.OrderBy(Cost).Take(5)
-            .Select(m => { var all = m.SelectMany(x => x).ToArray(); return new TimetableSuggestion(all, all.All(e => e.First.Date == e.Second.Date)); }).ToArray();
+        // Every emptied lesson takes a trade of its own, so more of them need a deeper look.
+        search.Run(drafted.ToHashSet(), draft.Count, Math.Clamp(mine.Length + 1, 3, 6));
+        TimetableSlot[] Moved(TimetableExchange[] all) => all.SelectMany(e => new[] { e.First, e.Second }).Distinct()
+            .Select(p => lessons.GetValueOrDefault(p)).OfType<TimetableSlot>().Where(l => !Owns(l)).ToArray();
+        var plans = search.Found.Select(m => m.SelectMany(x => x).ToArray()).Zip(search.Found, (all, m) => (All: all, Made: m, Moved: Moved(all)))
+            .OrderBy(p => p.Moved.Length).ThenBy(p => p.Moved.Select(TeacherOf).Distinct().Count()).ThenBy(p => Cost(p.Made)).Take(5)
+            .Select(p => new TimetableSuggestion(p.All, p.All.All(e => e.First.Date == e.Second.Date), p.Moved.Length, p.Moved.Select(TeacherOf).Distinct().Count())).ToArray();
         return new(plans);
     }
 

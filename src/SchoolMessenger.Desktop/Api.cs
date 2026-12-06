@@ -153,6 +153,9 @@ public sealed class Api : IDisposable
     }
     // Why the server stopped taking this sign-in, when it said (X-Session-Ended): see EndedText.
     public string? Ended { get; private set; }
+    // No such address at all (the server's own refusals carry their reason): the school server is older than this
+    // program, as on the day of an update before the server PC has installed it.
+    internal const string OlderServerText = "학교 서버가 아직 이 기능이 없는 이전 버전입니다. 서버 PC가 새 버전으로 업데이트되면(보통 그날 밤) 쓸 수 있습니다.";
     public static string EndedText(string? reason) => reason switch
     {
         "elsewhere" => "다른 컴퓨터에서 같은 계정으로 로그인해 이 PC의 로그인이 끝났습니다. 이 PC에서 계속 쓰려면 다시 로그인하세요. 그러면 그 컴퓨터의 로그인이 끝납니다.",
@@ -170,6 +173,7 @@ public sealed class Api : IDisposable
             HttpStatusCode.Unauthorized => EndedText(Ended),
             HttpStatusCode.Forbidden => "권한이 없습니다.",
             HttpStatusCode.TooManyRequests => "요청이 많습니다. 잠시 후 다시 시도하세요.",
+            HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed => OlderServerText,
             _ => "서버 요청 실패. 연결 상태를 확인하세요."
         };
         try
