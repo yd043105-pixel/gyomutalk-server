@@ -24,8 +24,9 @@ public sealed partial class LocalServerWindow
         async Task Click(Button button){await Wait(()=>button.IsEnabled,"Action is still loading.");button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await Task.Yield();}
         bool HasText(string text)=>ViewControls<TextBlock>(administrationView).Any(t=>t.Text.Contains(text,StringComparison.Ordinal));
         await OpenAdministration("members","office");UpdateLayout();
-        check(administrationController is null&&HasText("교내 업무 관리자 로그인")&&!OwnedWindows.Cast<Window>().Any(w=>w.IsVisible),"member administration requires in-place authentication without opening the teacher messenger");capture("administrator-signin.png",this);
-        check(await SignInAdministrator("office","http://127.0.0.1:5080","admin",password,viewRevision),"office administrator signs in directly in the administrator application");
+        // The server on this PC opens with the key it keeps in its data folder: no account, no password, no teacher messenger.
+        await Wait(()=>adminSessions.ContainsKey("office")&&administrationController is not null,"이 PC의 서버가 관리자 열쇠로 바로 열리지 않았습니다.");
+        check(!OwnedWindows.Cast<Window>().Any(w=>w.IsVisible),"member administration on this PC opens with the server's key, without a password or the teacher messenger");capture("administrator-signin.png",this);
         var source=adminSessions["office"];var login="synthetic"+Guid.NewGuid().ToString("N")[..8];var name="가상교사 가";
         await OpenAdministration("features","office");await Wait(()=>ViewControls<CheckBox>(administrationView).Count()>=7,"기능 설정이 열리지 않았습니다.");
         async Task Toggle(string title,bool on)
@@ -59,7 +60,8 @@ public sealed partial class LocalServerWindow
                 start.Y>=0&&start.Y+control.ActualHeight<=ActualHeight-42;
         }),"the member heading stays on one line and both toolbar buttons are within the viewport at minimum size");
         var memberRows=ViewControls<Button>(administrationView).Where(button=>System.Windows.Automation.AutomationProperties.GetName(button).EndsWith(" 계정 설정",StringComparison.Ordinal)).ToArray();
-        check(memberRows.Length>=2&&memberRows.All(button=>button.ActualWidth>0&&button.TransformToAncestor(this).Transform(new Point()).X+button.ActualWidth<=ActualWidth-8),
+        // The server account is no member of the school any more, so the synthetic teacher can be the only row.
+        check(memberRows.Length>=1&&memberRows.All(button=>button.ActualWidth>0&&button.TransformToAncestor(this).Transform(new Point()).X+button.ActualWidth<=ActualWidth-8),
             "the member table stays within the administrator window at its minimum width");
         capture("administrator-members-compact.png",this);Width=1060;Height=780;UpdateLayout();
         // The selected teacher's panel stays in view, its save button too, while the list is scrolled to its end.

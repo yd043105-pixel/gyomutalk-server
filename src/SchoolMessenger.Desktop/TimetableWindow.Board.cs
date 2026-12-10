@@ -831,15 +831,22 @@ public sealed partial class TimetableWindow
         capture("timetable-board-changed");
         // 바꿀 시간 고르기: a lesson's class over every week it may trade with, later weeks' trades lit as well.
         {
-            var traded = BoardExchanges!.SelectMany(e => new[] { e.First, e.Second }).ToHashSet();
-            var candidates = boardPlan!.Slots.Where(s => s.Mine && string.CompareOrdinal(s.Position.Date, today) >= 0 && !traded.Contains(s.Position))
-                .OrderBy(s => s.Position.Date).ThenBy(s => s.Position.Period).Take(12).ToArray();
+            // Late in the week this week's lessons may be over or already traded above; then the next week's are looked at,
+            // and the board goes back to its week afterwards.
+            var startWeek = boardWeek;
             TimetablePlanSlot? picked = null; TimetableSwapOption[] offered = [];
-            foreach (var mine in candidates)
+            for (var ahead = 0; ahead < 2 && picked is null; ahead++)
             {
-                var local = await BoardEngine() ?? throw new InvalidOperationException("교체 자료(swap-data)를 받지 못했습니다.");
-                offered = local.Options(mine.Position, EngineDates(local, mine.Position));
-                if (offered.Any(o => MondayOf(TimetableDate(o.Target.Date)) > MondayOf(TimetableDate(mine.Position.Date)))) { picked = mine; break; }
+                if (ahead > 0) { BoardClearPick(); boardWeek = boardWeek.AddDays(7); await Board(); UpdateLayout(); }
+                var traded = BoardExchanges!.SelectMany(e => new[] { e.First, e.Second }).ToHashSet();
+                var candidates = boardPlan!.Slots.Where(s => s.Mine && string.CompareOrdinal(s.Position.Date, today) >= 0 && !traded.Contains(s.Position))
+                    .OrderBy(s => s.Position.Date).ThenBy(s => s.Position.Period).Take(12).ToArray();
+                foreach (var mine in candidates)
+                {
+                    var local = await BoardEngine() ?? throw new InvalidOperationException("교체 자료(swap-data)를 받지 못했습니다.");
+                    offered = local.Options(mine.Position, EngineDates(local, mine.Position));
+                    if (offered.Any(o => MondayOf(TimetableDate(o.Target.Date)) > MondayOf(TimetableDate(mine.Position.Date)))) { picked = mine; break; }
+                }
             }
             if (boardPlan.SwapWeeks is > 0 && picked is null) throw new InvalidOperationException("바꿀 시간 고르기에 다음 주 이후의 교체 후보가 나오지 않습니다.");
             if (picked is not null)
@@ -868,6 +875,7 @@ public sealed partial class TimetableWindow
                 }
                 else await Board();
             }
+            if (boardWeek != startWeek) { BoardClearPick(); boardWeek = startWeek; await Board(); UpdateLayout(); }
         }
         // A lesson picked in one week and carried to the next with › offers that week's lessons; ✕ lets it go.
         if (boardPlan!.SwapWeeks is > 0)

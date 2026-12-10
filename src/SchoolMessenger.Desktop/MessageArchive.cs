@@ -132,6 +132,7 @@ public sealed class MessageArchive(string root,Api api)
     public void Save(Detail value)
     {
         if(recalled.Contains(value.Message.Id))return;
+        value=Private(value);
         Directory.CreateDirectory(directory);var path=FilePath(value.Message.Id);var temporary=path+".tmp";
         try{File.WriteAllBytes(temporary,ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(value),null,DataProtectionScope.CurrentUser));File.Move(temporary,path,true);}
         finally{if(File.Exists(temporary))File.Delete(temporary);}
@@ -166,12 +167,25 @@ public sealed class MessageArchive(string root,Api api)
     // Each copy is unlocked from disk once and then kept: the mailbox fills up to 100 titles from here on every refresh, and
     // opening and decrypting each file again (with the virus scanner looking at every one) was what made the list stutter.
     readonly Dictionary<string,Detail?> details=new();
+    // Who read a message is the sender's to see. Copies saved before 0.1.19 kept everyone's read times; they lose
+    // them the first time this PC reads them.
+    Detail Private(Detail value)
+    {
+        var me=api.Session?.User?.Id;
+        if(me is null||value.Message.SenderId==me||value.Recipients.All(r=>r.Id==me||r.ReadAt is null))return value;
+        return value with{Recipients=value.Recipients.Select(r=>r.Id==me?r:r with{ReadAt=null}).ToArray()};
+    }
     public Detail? Load(string id)
     {
         if(details.TryGetValue(id,out var known))return known;
         var path=FilePath(id);if(!File.Exists(path))return null;
-        try{return details[id]=JsonSerializer.Deserialize<Detail>(ProtectedData.Unprotect(File.ReadAllBytes(path),null,DataProtectionScope.CurrentUser));}
+        Detail? value;
+        try{value=JsonSerializer.Deserialize<Detail>(ProtectedData.Unprotect(File.ReadAllBytes(path),null,DataProtectionScope.CurrentUser));}
         catch(Exception error)when(error is IOException or JsonException or CryptographicException){return null;}
+        if(value is not null&&!ReferenceEquals(Private(value),value))
+            try{Save(value);if(details.TryGetValue(id,out var saved))return saved;}
+            catch(Exception error)when(error is IOException or UnauthorizedAccessException or CryptographicException){}
+        return details[id]=value is null?null:Private(value);
     }
     // Server answers carry fresh receipts and attachment state; the body comes from here once the server let it go.
     public Detail Merge(Detail server)

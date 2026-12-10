@@ -37,7 +37,7 @@ public sealed partial class LocalServerWindow
             var ambiguous=false;try{PrepareSimple(card);}catch(InvalidOperationException e){ambiguous=e.Message.Contains("이름이 같은 학교");}
             Check(ambiguous&&card.SchoolPick!.Choice.Text.Contains("같은 이름의 학교"),"a typed school name shared by several schools must be picked from the list by address");
             card.SchoolPick.Set(school.Name,school.Address);Check(card.SchoolPick.Selected==school&&card.SchoolPick.Choice.Text.Contains(school.Address),"the picked school shows its address");
-            Check(card.SimpleFields.IsVisible&&card.PasswordFields.IsVisible&&!card.TrialFields.IsVisible&&!card.ProductionFields.IsVisible,"simple setup asks only for school name, administrator account and approval document");
+            Check(card.SimpleFields.IsVisible&&!card.PasswordFields.IsVisible&&!card.TrialFields.IsVisible&&!card.ProductionFields.IsVisible,"simple setup asks only for the school name and approval document");
             await Start(card);
             Check(card.Host.Running&&card.Fingerprint.Length==64,"the server starts in production mode with a generated certificate");
             Check(CertificatePins.ValidateFingerprint(new Uri(address+"/"),card.Fingerprint),"the administrator program trusts the certificate it generated for its own sign-in");

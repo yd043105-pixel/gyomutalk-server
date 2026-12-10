@@ -24,6 +24,7 @@ public partial class MailboxWindow : Window
     {
         this.main = main; this.box = person is null ? box : "conversation"; personId = person?.Id;
         main.RegisterWorkWindow(this); Resources = main.Resources; InitializeComponent(); StatusTone.Watch(StatusLabel);
+        System.ComponentModel.DependencyPropertyDescriptor.FromProperty(VisibilityProperty, typeof(ScrollViewer)).AddValueChanged(DetailPanel, (_, _) => ShowAttachments());
         MessageList.ItemsSource = messages;
         Title = person is null ? "교무톡 · 메시지함" : person.Name + " · 주고받은 메시지";
         BoxTitle.Text = person is null ? "메시지함" : person.Name + " 관련 메시지"; UpdateTabs(); UpdateMailboxLayout(false);
@@ -62,7 +63,7 @@ public partial class MailboxWindow : Window
             UpdateMailboxLayout(all.Count == 0);
             MoreMessages.Visibility = answer.Length == 100 ? Visibility.Visible : Visibility.Collapsed;
             if (selected is not null && all.Any(m=>m.Id==selected)) await OpenDetail(selected, markRead: false);
-            else if(!more){detail=null;ResetTaskPrompt();DetailBody.Text="";DetailTitle.Text="";FileList.ItemsSource=null;ReceiptList.ItemsSource=null;DetailPanel.Visibility=Visibility.Collapsed;EmptyHint.Visibility=Visibility.Visible;}
+            else if(!more){detail=null;ResetTaskPrompt();DetailBody.Text="";DetailTitle.Text="";FileList.ItemsSource=null;ReceiptList.ItemsSource=null;ReceiptPopup.IsOpen=false;DetailPanel.Visibility=Visibility.Collapsed;EmptyHint.Visibility=Visibility.Visible;}
             ConnectionLabel.Text = "이 PC에 저장된 메시지만 보입니다 · 첨부파일은 업로드 후 30일간 보관됩니다.";
             if (DateTime.UtcNow > noticeUntil) StatusLabel.Text = "";
         }
@@ -142,14 +143,22 @@ public partial class MailboxWindow : Window
             opened = await Api.Get<Detail>($"api/messages/{id}");
         }
         if (version != taskPromptVersion) return;
+        // A live refresh of the message already open keeps its 확인 현황 open and brings it up to date; another message closes it.
+        var keepReceipts = ReceiptPopup.IsOpen && detail?.Message.Id == id;
         try { detail = main.Archive.Merge(opened); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException) { detail = opened; StatusLabel.Text = "이 PC에 메시지를 저장하지 못했습니다. 디스크 공간과 권한을 확인하세요."; }
         if (detail.Message.Purged) detail = detail with { Message = detail.Message with { Title = "이 PC에 없는 메시지", Body = "메시지는 받은 PC에만 저장됩니다. 이 PC에는 사본이 없어 내용을 볼 수 없습니다." } };
         DetailTitle.Text = SchoolMessenger.Shared.MessageText.Excerpt(SchoolMessenger.Shared.MessageText.Tidy(detail.Message.Title), 200);
         DetailTitle.Visibility = detail.Message.Title == SchoolMessenger.Shared.MessageText.Excerpt(detail.Message.Body, 80) ? Visibility.Collapsed : Visibility.Visible;
-        DetailMeta.Text = $"{detail.Message.SenderName}   ·   {DateTimeOffset.FromUnixTimeMilliseconds(detail.Message.CreatedAt).ToLocalTime():yyyy.MM.dd HH:mm}   ·   수신 {detail.Recipients.Length}명";
+        if (!keepReceipts) ReceiptPopup.IsOpen = false;
+        DetailMeta.Text = $"{detail.Message.SenderName}   ·   {DateTimeOffset.FromUnixTimeMilliseconds(detail.Message.CreatedAt).ToLocalTime():yyyy.MM.dd HH:mm}";
         DetailAvatar.Content = Avatar.Create(detail.Message.SenderName, 32);
         ReceiptPillText.Text = $"{detail.Recipients.Count(r => r.ReadAt is not null)}/{detail.Recipients.Length}명 확인";
+        // Only the sender sees who has read it; the others see who else it went to.
+        var mineToTrack = detail.Message.SenderId == Api.Session!.User!.Id;
+        ReceiptPill.Visibility = mineToTrack ? Visibility.Visible : Visibility.Collapsed;
+        RecipientsButton.Content = $"수신 {detail.Recipients.Length}명"; RecipientsButton.Visibility = mineToTrack ? Visibility.Collapsed : Visibility.Visible;
+        if (keepReceipts) ShowReceipts();
         var carried = detail.Attachments.Select(a => a.Id).ToHashSet();
         DetailBody.SetFormattedText(detail.Message.Body, detail.Message.Format, image => carried.Contains(image) ? () => MessagePictures.Load(main, image) : null);
         RecallButton.Visibility=detail.Message.SenderId==Api.Session!.User!.Id?Visibility.Visible:Visibility.Collapsed;
@@ -164,13 +173,54 @@ public partial class MailboxWindow : Window
         }
         await main.UpdateUnread();
         if (version != taskPromptVersion) return;
-        FileList.ItemsSource = detail.Attachments; ReceiptList.ItemsSource = detail.Recipients;
-        ReceiptCount.Text = $"확인 {detail.Recipients.Count(r => r.ReadAt is not null)} · 미확인 {detail.Recipients.Count(r => r.ReadAt is null)}";
-        AttachmentHeader.Visibility = detail.Attachments.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        FileList.ItemsSource = detail.Attachments; ShowAttachments();
         EmptyHint.Visibility = Visibility.Collapsed; DetailPanel.Visibility = Visibility.Visible;
         LoadTaskPrompt(id);
         }
         finally{detailsOpening--;}
+    }
+    // The attachments sit in their own strip under the text, shown while a message with files is open.
+    internal void ShowAttachments()
+    {
+        AttachmentStrip.Visibility = DetailPanel.Visibility == Visibility.Visible && FileList.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // When they can be received is said once, for the earliest; 모두 받기 is there from two files that can still be received.
+        var files = FileList.ItemsSource as Attachment[] ?? []; var open = files.Where(f => f.Available).ToArray();
+        var until = open.Where(f => f.ExpiresAt > 0).Select(f => f.ExpiresAt).DefaultIfEmpty().Min();
+        AttachmentHeader.Text = $"첨부파일 {files.Length}개" + (open.Length == 0 && files.Length > 0 ? " · 보관 기간 만료" : until > 0 ? $" · {DateTimeOffset.FromUnixTimeMilliseconds(until).ToLocalTime():yyyy.MM.dd HH:mm}까지 다운로드" : "");
+        ReceiveAllButton.Visibility = open.Length >= 2 ? Visibility.Visible : Visibility.Collapsed; ReceiveAllButton.Content = $"모두 받기 ({open.Length})";
+        if (DetailPanel.Visibility != Visibility.Visible) ReceiptPopup.IsOpen = false;
+    }
+    // Who read it: the sender opens it from the read count and sees who read it when, by 전체·확인·미확인; the others
+    // open it from "수신 N명" and see the names only. A second click, ✕, Esc or a click outside closes it.
+    internal sealed record ReceiptRow(string Name, string Dept, string State, bool Read) { public string Who => Name + " ·" + Dept; }
+    string receiptFilter = "all";
+    internal void ToggleReceipts(object sender, RoutedEventArgs e)
+    {
+        if (detail is null) return;
+        ReceiptPopup.PlacementTarget = (UIElement)sender; receiptFilter = "all"; ShowReceipts(); ReceiptPopup.IsOpen = true;
+    }
+    // While it is open the button cannot be hit, so the click that closes it does not open it again.
+    void ReceiptsOpened(object? sender, EventArgs e) { ReceiptPill.IsHitTestVisible = RecipientsButton.IsHitTestVisible = false; ReceiptCloseButton.Focus(); }
+    void ReceiptsClosed(object? sender, EventArgs e) => ReceiptPill.IsHitTestVisible = RecipientsButton.IsHitTestVisible = true;
+    void CloseReceipts(object sender, RoutedEventArgs e) => ReceiptPopup.IsOpen = false;
+    internal void FilterReceipts(object sender, RoutedEventArgs e) { receiptFilter = ((FrameworkElement)sender).Uid; ShowReceipts(); }
+    void ShowReceipts()
+    {
+        if (detail is null) return;
+        var mine = detail.Message.SenderId == Api!.Session!.User!.Id; var everyone = detail.Recipients; var read = everyone.Count(r => r.ReadAt is not null);
+        ReceiptHeader.Text = mine ? "수신자 확인 현황" : $"받은 사람 {everyone.Length}명";
+        System.Windows.Automation.AutomationProperties.SetName(ReceiptPanel, ReceiptHeader.Text);
+        ReceiptFilters.Visibility = mine ? Visibility.Visible : Visibility.Collapsed;
+        ReceiptAllTab.Content = $"전체 {everyone.Length}"; ReceiptReadTab.Content = $"확인 {read}"; ReceiptUnreadTab.Content = $"미확인 {everyone.Length - read}";
+        foreach (var tab in new[] { ReceiptAllTab, ReceiptReadTab, ReceiptUnreadTab }) tab.Tag = tab.Uid == receiptFilter ? "selected" : null;
+        // Not yet read first, then in the order they read it.
+        var shown = mine
+            ? everyone.Where(r => receiptFilter switch { "read" => r.ReadAt is not null, "unread" => r.ReadAt is null, _ => true }).OrderBy(r => r.ReadAt is not null).ThenBy(r => r.ReadAt).ThenBy(r => r.Name, StringComparer.CurrentCulture)
+            : everyone.OrderBy(r => r.Name, StringComparer.CurrentCulture);
+        var rows = shown.Select(r => new ReceiptRow(r.Name, "  " + r.Department, !mine ? "" : r.ReadAt is { } at ? DateTimeOffset.FromUnixTimeMilliseconds(at).ToLocalTime().ToString("MM.dd HH:mm") + " 확인" : "미확인", mine && r.ReadAt is not null)).ToArray();
+        ReceiptList.ItemsSource = rows;
+        ReceiptEmpty.Text = receiptFilter == "read" ? "아직 아무도 확인하지 않았습니다." : "모두 확인했습니다.";
+        ReceiptEmpty.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
     async Task Run(Func<Task> action)
     {
@@ -234,18 +284,43 @@ public partial class MailboxWindow : Window
     async void LoadMore(object sender, RoutedEventArgs e) => await Run(() => Refresh(true));
     async void SearchKeyDown(object sender, System.Windows.Input.KeyEventArgs e) { if (e.Key == Key.Enter) await Run(() => Refresh()); }
 
+    // A reply opens with the message it answers below, under who sent it, so everyone can see what it is about.
     async void Reply(object sender, RoutedEventArgs e)
     {
-        if (detail is not null) await main.WriteMessage(detail.Message.SenderId, SchoolMessenger.Shared.MessageText.ReplyTitle(detail.Message.Title));
+        if (detail is null) return; var (body, look) = Answered();
+        await main.WriteMessage(detail.Message.SenderId, SchoolMessenger.Shared.MessageText.ReplyTitle(detail.Message.Title), body: body, forwardFormat: look);
+    }
+    // 전체 회신 goes to the sender and everyone it went to, this teacher left out; a long list is confirmed first.
+    async void ReplyAll(object sender, RoutedEventArgs e)
+    {
+        if (detail is null) return; var me = Api!.Session!.User!.Id;
+        var everyone = detail.Recipients.Select(r => r.Id).Prepend(detail.Message.SenderId).Where(id => id != me).Distinct().ToArray();
+        if (everyone.Length == 0) { Notify("함께 받은 사람이 없습니다. ‘답장’을 쓰세요."); return; }
+        if (everyone.Length > ReplyAllAsk && Notice.Show(this, $"전체 회신은 {everyone.Length}명에게 갑니다. 계속할까요?", "전체 회신", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+        var (body, look) = Answered();
+        // Staff who have since left are not offered by the server, so the window leaves them out.
+        await main.WriteMessage(title: SchoolMessenger.Shared.MessageText.ReplyTitle(detail.Message.Title), recipients: everyone, body: body, forwardFormat: look);
+    }
+    internal const int ReplyAllAsk = 10;
+    (string? Body, SchoolMessenger.Contracts.MessageFormat? Look) Answered()
+    {
+        var m = detail!.Message; if (m.Purged) return (null, null);
+        return Quoted("원래 메시지", "보낸 사람: " + m.SenderName, "보낸 시각: " + DateTimeOffset.FromUnixTimeMilliseconds(m.CreatedAt).ToLocalTime().ToString("yyyy.MM.dd HH:mm"), "제목: " + m.Title);
     }
     // Forwarding starts a new message with the original text; attachments stay with the original and are not re-sent.
     async void Forward(object sender, RoutedEventArgs e)
     {
         if (detail is null) return; var m = detail.Message;
-        var head = string.Join('\n', "", "", "---------- 전달한 메시지 ----------", "보낸 사람: " + m.SenderName, "제목: " + m.Title, "", "");
+        var (body, look) = Quoted("전달한 메시지", "보낸 사람: " + m.SenderName, "제목: " + m.Title);
+        await main.WriteMessage(title: SchoolMessenger.Shared.MessageText.ForwardTitle(m.Title), forwardBody: body, forwardFormat: look);
+    }
+    (string Body, SchoolMessenger.Contracts.MessageFormat? Look) Quoted(string heading, params string[] lines)
+    {
+        var m = detail!.Message;
+        var head = string.Join('\n', new[] { "", "", $"---------- {heading} ----------" }.Concat(lines).Concat(["", ""]));
         // Tables and the look of the text go along; a picture stays with the original like the other attachments.
         var look = m.Format is not null && SchoolMessenger.Contracts.MessageFormatRules.Valid(m.Format, m.Body) ? new SchoolMessenger.Contracts.MessageFormat([new(head), .. m.Format.Runs.Select(r => r with { Image = null })]) : null;
-        await main.WriteMessage(title: SchoolMessenger.Shared.MessageText.ForwardTitle(m.Title), forwardBody: head + m.Body, forwardFormat: look);
+        return (head + m.Body, look);
     }
     async void Recall(object sender,RoutedEventArgs e)
     {
@@ -294,6 +369,7 @@ public partial class MailboxWindow : Window
         if(RecallButton.IsEnabled)throw new InvalidOperationException("모두 읽은 상태에서 회수 버튼이 활성화되었습니다.");
     }
     void OpenSubmission(object sender, RoutedEventArgs e) { if (detail is not null) new WorkWindow(main, detail.SubmissionRequestId ?? detail.Message.Id).Show(); }
+    async void ReceiveAll(object sender, RoutedEventArgs e) { if (detail is not null) await Downloads.ReceiveAll(this, Api, detail.Attachments, Run, Notify); }
     void ShowFolder(object sender, RoutedEventArgs e) => Downloads.ShowFile(((FrameworkElement)sender).Tag as Attachment);
     async void Download(object sender, RoutedEventArgs e)
     {

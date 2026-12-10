@@ -205,7 +205,8 @@ app.Use(async (context, next) =>
 app.UseExceptionHandler(error => error.Run(async context =>
 {
     var failure=context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error;
-    app.Logger.LogError("Request processing failed ({ErrorCode}, {TraceId})",failure?.GetType().Name??"Unknown",context.TraceIdentifier);
+    // The database's own code says which kind of storage trouble it was, without any message content.
+    app.Logger.LogError("Request processing failed ({ErrorCode}, {TraceId})",failure is SqliteException database?$"SqliteException {database.SqliteErrorCode}/{database.SqliteExtendedErrorCode}":failure?.GetType().Name??"Unknown",context.TraceIdentifier);
     context.Response.StatusCode = 500;
     await context.Response.WriteAsJsonAsync(new { error = "서버 처리 실패. 저장 공간과 서버 기록을 확인하세요. 전송 재시도 시 같은 요청 번호를 사용하세요." });
 }));
@@ -486,7 +487,21 @@ api.MapDelete("/attachments/{id}", (string id, HttpContext c) =>
 api.MapPost("/messages", (SendMessage request, HttpContext c, IHubContext<MessageHub> hub) => SendStoredMessage(request, c, hub));
 api.MapPost("/chats/{roomId}/messages", (string roomId, ChatSend request, HttpContext c, IHubContext<MessageHub> hub) =>
     SendStoredMessage(new SendMessage(request.ClientId, "대화", request.Body, [], request.AttachmentIds, false, null), c, hub, roomId));
+// Several teachers sending at once can find the database busy for a moment. The whole send is tried again then: the
+// transaction was rolled back, and the request number makes a send that did go through answer as a duplicate.
 IResult SendStoredMessage(SendMessage request, HttpContext c, IHubContext<MessageHub> hub, string? roomId = null,bool scheduledDelivery=false)
+{
+    for (var attempt = 1; ; attempt++)
+    {
+        try { return SendStoredMessageOnce(request, c, hub, roomId, scheduledDelivery); }
+        catch (SqliteException busy) when (busy.SqliteErrorCode is 5 or 6 && attempt < 4)
+        {
+            app.Logger.LogWarning("Message send retried after a busy database ({ErrorCode}/{Extended}, attempt {Attempt})", busy.SqliteErrorCode, busy.SqliteExtendedErrorCode, attempt);
+            Thread.Sleep(Random.Shared.Next(50, 150) * attempt);
+        }
+    }
+}
+IResult SendStoredMessageOnce(SendMessage request, HttpContext c, IHubContext<MessageHub> hub, string? roomId, bool scheduledDelivery)
 {
     if (request.SubmissionDeadline is not null && roomId is not null) return Error("제출 요청은 쪽지에서 작성하세요.");
     if (request.SubmissionDeadline is { } rawDeadline)
@@ -614,7 +629,7 @@ api.MapGet("/messages", (HttpContext c, string? box, string? q, string? person, 
         SELECT m.Id,m.Title,m.Body,m.CreatedAt,u.Name,
           (SELECT ReadAt FROM Recipients WHERE MessageId=m.Id AND UserId=$user),
           (SELECT COUNT(*) FROM Recipients WHERE MessageId=m.Id),
-          (SELECT COUNT(*) FROM Recipients WHERE MessageId=m.Id AND ReadAt IS NOT NULL),
+          CASE WHEN m.SenderId=$user THEN (SELECT COUNT(*) FROM Recipients WHERE MessageId=m.Id AND ReadAt IS NOT NULL) ELSE 0 END,
           (SELECT COUNT(*) FROM Attachments WHERE MessageId=m.Id),m.SenderId,
           {MessageStorage.Kept}
         FROM Messages m JOIN Users u ON u.Id=m.SenderId
@@ -644,8 +659,10 @@ api.MapGet("/messages/{id}", (string id, bool? peek, HttpContext c) =>
     if (messages.Count == 0) return Results.NotFound();
     var attachments = store.Query("SELECT Id,Name,Size,ExpiresAt,DeletedAt FROM Attachments WHERE MessageId=$id", r => new
     { id = r.GetString(0), name = r.GetString(1), size = r.GetInt64(2), expiresAt = r.GetInt64(3), expired = r.GetInt64(3) <= Maintenance.Now || !r.IsDBNull(4) }, ("$id", id));
+    // Who has read it is the sender's to see: the other recipients get the names, and a read time only for themselves.
+    var me = UserId(c); var sender = messages[0].senderId == me;
     var recipients = store.Query("SELECT u.Id,u.Name,u.Department,r.ReadAt FROM Recipients r JOIN Users u ON u.Id=r.UserId WHERE r.MessageId=$id ORDER BY u.Name", r => new
-    { id = r.GetString(0), name = r.GetString(1), department = r.GetString(2), readAt = r.IsDBNull(3) ? (long?)null : r.GetInt64(3) }, ("$id", id));
+    { id = r.GetString(0), name = r.GetString(1), department = r.GetString(2), readAt = r.IsDBNull(3) || !sender && r.GetString(0) != me ? (long?)null : r.GetInt64(3) }, ("$id", id));
     var submissionRequestId = store.Query("SELECT MessageId FROM SubmissionRequests WHERE MessageId=$id UNION SELECT RequestId FROM SubmissionReminders WHERE MessageId=$id", r => r.GetString(0), ("$id", id)).FirstOrDefault();
     return Results.Ok(new { message = messages[0], attachments, recipients, submissionRequest = submissionRequestId is not null, submissionRequestId });
 });

@@ -182,7 +182,7 @@ public sealed partial class Timetables
                 :users.Where(u=>u.Name==c.Teacher).Take(2).ToArray() is{Length:1} found?found[0]:null;
             return new(room.Id,room.Name,c.Day,c.Period,c.Subject,teacher?.Id??"",teacher?.Name??c.Teacher);
         }
-        var seen=Data.Batches().ToList();var planned=new List<TimetableBatch>();var changes=new List<Change>();
+        var seen=Data.Batches().ToList();var published=seen.ToArray();var planned=new List<TimetableBatch>();var changes=new List<Change>();
         void Plan(string kind,int year,int semester,string start,string end,string? date,string file,TimetableCell[] cells)
         {
             var batch=new TimetableBatch(Guid.NewGuid().ToString("N"),Data.Revision+1+planned.Count,owner,"00000000000000000000000000000000",kind,year,semester,start,end,date,file[..Math.Min(file.Length,200)],Now,false,cells);
@@ -195,7 +195,10 @@ public sealed partial class Timetables
             Plan("base",book.Year,book.Semester,request.Start is{Length:>0} from?from:first,request.End is{Length:>0} to?to:last,null,draft.Name,book.Cells.Select(Cell).ToArray());
         }
         // One batch per school day, whichever files and grades it came from. A later file for the same class and day wins.
-        var named=drafts.SelectMany(d=>d.Workbook.Cells.Select(c=>(Draft:d,Raw:c with{Date=c.Date??d.Workbook.Date}))).ToArray();
+        // Days already gone stay as they were: a NEIS file is often taken for a whole month.
+        var dated=drafts.SelectMany(d=>d.Workbook.Cells.Select(c=>(Draft:d,Raw:c with{Date=c.Date??d.Workbook.Date}))).ToArray();
+        var pastDays=dated.Where(x=>x.Draft.Workbook.Kind!="base"&&x.Raw.Date is{} d&&string.CompareOrdinal(d,TimetableData.Today)<0).Select(x=>x.Raw.Date).Distinct().Count();
+        var named=dated.Where(x=>x.Raw.Date is null||string.CompareOrdinal(x.Raw.Date,TimetableData.Today)>=0).ToArray();
         var covered=new HashSet<(string,string)>();
         foreach(var day in named.Where(x=>x.Draft.Workbook.Kind=="daily").GroupBy(x=>x.Raw.Date!).OrderBy(g=>g.Key,StringComparer.Ordinal))
         {
@@ -211,12 +214,25 @@ public sealed partial class Timetables
             var weekday=overlay[0].Day;var cells=current.Slots.Where(s=>s.Subject.Length>0&&!overlay.Any(c=>c.ClassId==s.ClassId&&c.Period==s.Period)).Select(s=>new TimetableCell(s.ClassId,s.ClassName,weekday,s.Period,s.Subject,s.TeacherId,s.TeacherName)).Concat(overlay).ToArray();
             var book=day.First().Draft.Workbook;Plan("daily",book.Year,book.Semester,day.Key,day.Key,day.Key,string.Join(", ",day.Select(x=>x.Draft.Name).Distinct()),cells);
         }
-        if(planned.Count==0)throw new FilePolicyException("반영할 시간표가 없습니다. 변경 수업이 없는 파일입니다.");
+        if(planned.Count==0)throw new FilePolicyException(pastDays>0?"파일의 날짜가 모두 지난 날입니다. 나이스에서 오늘 이후 날짜로 다시 받아 올려 주세요.":"반영할 시간표가 없습니다. 변경 수업이 없는 파일입니다.");
+        // A swap approved here and showing now that the file does not have (NEIS not updated yet) would be undone: listed before publishing.
+        var undone=new List<object>();var approved=Data.Query("SELECT Payload FROM TimetableSwaps WHERE Status='approved'",r=>Read<TimetableSwap>(r.GetString(0)));
+        foreach(var day in planned.Where(b=>b.Kind=="daily").GroupBy(b=>b.Date!))
+        {
+            var moved=approved.OrderBy(s=>s.ReviewedAt??s.CreatedAt).SelectMany(s=>s.Changes).Where(c=>c.Position.Date==day.Key).GroupBy(c=>(c.Position.ClassId,c.Position.Period)).Select(g=>g.Last()).ToArray();if(moved.Length==0)continue;
+            var rooms=moved.Select(c=>c.Position.ClassId).Distinct().ToArray();var now=TimetableData.Resolve(published,day.Key,rooms).Slots;var next=TimetableData.Resolve(published.Concat(day),day.Key,rooms).Slots;
+            foreach(var change in moved)
+            {
+                var shown=now.FirstOrDefault(s=>s.ClassId==change.Position.ClassId&&s.Period==change.Position.Period);var file=next.FirstOrDefault(s=>s.ClassId==change.Position.ClassId&&s.Period==change.Position.Period);
+                if(shown is null||shown.Subject!=change.After.Subject||shown.TeacherName!=change.After.TeacherName||shown.Subject==(file?.Subject??"")&&shown.TeacherName==(file?.TeacherName??""))continue;
+                undone.Add(new{date=day.Key,className=shown.ClassName,period=shown.Period,subject=shown.Subject,teacher=shown.TeacherName,fileSubject=file?.Subject??"",fileTeacher=file?.TeacherName??""});
+            }
+        }
         var candidateId=Guid.NewGuid().ToString("N");
         Data.Execute("INSERT INTO TimetableCandidates VALUES($id,$owner,$payload,$expires)",("$id",candidateId),("$owner",owner),("$payload",JsonSerializer.Serialize(new Candidate(owner,Data.Revision,planned.ToArray()),TimetableData.Json)),("$expires",Now+900_000));
         var unlinked=planned.SelectMany(b=>b.Cells).Where(c=>c.TeacherId.Length==0&&c.TeacherName.Length>0).Select(c=>c.TeacherName).Distinct().Order().ToArray();
         var classes=planned.SelectMany(b=>b.Cells).Select(c=>c.ClassId).ToHashSet();
-        return Results.Ok(new{candidateId,batch=planned[0],batches=planned.Select(b=>new{b.Kind,b.Start,b.End,b.FileName}),changes=changes.OrderBy(c=>c.Date,StringComparer.Ordinal).ThenBy(c=>c.ClassName,StringComparer.Ordinal).ThenBy(c=>c.Period),changedCount=changes.Count,unlinked,homerooms=Data.Homerooms().Where(h=>classes.Contains(h.ClassId))});
+        return Results.Ok(new{candidateId,batch=planned[0],batches=planned.Select(b=>new{b.Kind,b.Start,b.End,b.FileName}),changes=changes.OrderBy(c=>c.Date,StringComparer.Ordinal).ThenBy(c=>c.ClassName,StringComparer.Ordinal).ThenBy(c=>c.Period),changedCount=changes.Count,unlinked,undone,pastDays,homerooms=Data.Homerooms().Where(h=>classes.Contains(h.ClassId))});
     }
     void ValidateLinks(TimetableBatch batch)
     {

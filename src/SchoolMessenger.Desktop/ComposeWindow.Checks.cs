@@ -36,6 +36,7 @@ public partial class ComposeWindow
         sent=true;File.Delete(draftPath);Close();
     }
     internal void CloseUnsaved(){sent=true;Close();}
+    internal string[] Chosen=>people.Where(p=>p.Selected).Select(p=>p.Id).ToArray();
     internal async Task VerifyPicture(System.Windows.IDataObject data) { if (ClipboardFiles.Picture(data) is { } picture) await AddPicture(picture); }
     internal void VerifyEditor()
     {

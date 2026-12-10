@@ -270,7 +270,7 @@ public sealed class WorkWindow : Window
                     var uploads = new List<Attachment>(); foreach (var path in dialog.FileNames) uploads.Add(await api.Upload(path));
                     packet = new SubmissionPacket(Guid.NewGuid().ToString(), uploads.Select(a => a.Id).ToArray()); pending[id] = packet;
                 }
-                await api.Send<JsonElement>(HttpMethod.Post, $"api/submission-requests/{id}/submit", packet); pending.Remove(id); await Reload(); await Submission(id);
+                await api.Send<JsonElement>(HttpMethod.Post, $"api/submission-requests/{id}/submit", packet); pending.Remove(id); main.RefreshBadges("work"); await Reload(); await Submission(id);
             }));
         }
         detail.Children.Add(Text("업로드한 파일은 30일 보관됩니다.",11));

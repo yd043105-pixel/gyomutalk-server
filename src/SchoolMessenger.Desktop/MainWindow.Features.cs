@@ -46,7 +46,7 @@ public partial class MainWindow
         if (Api is null) return;
         await UpdateUnread();
         rooms ??= await Archive.LocalRooms(await Api.Get<ChatRoom[]>("api/chats"));
-        var chats = Feature("chat") ? rooms.Where(r => !MutedRooms.Contains(r.Id) && !Reading(r.Id)).Sum(r => r.Unread) : 0;
+        var chats = CountChats(rooms);
         foreach (var known in rooms) chatSeen[known.Id] = known.LastAt;
         if (unreadCount + chats == 0) return;
         var goal = target == "message" && unreadCount > 0 || chats == 0 ? "message" : "chat";
@@ -81,7 +81,7 @@ public partial class MainWindow
         arriving.Clear();
     }
     void ChatArrived(string room, ChatEntry[] entries) { foreach (var window in SessionWindows.OfType<ChatWindow>().ToArray()) window.Arrived(room, entries); }
-    internal void ChatRead(string room) { foreach (var window in SessionWindows.OfType<ChatWindow>().ToArray()) window.ReadElsewhere(room); }
+    internal void ChatRead(string room) { foreach (var window in SessionWindows.OfType<ChatWindow>().ToArray()) window.ReadElsewhere(room); RefreshBadges("chat"); }
     // The room is saved on this PC and the server told so at most once every two seconds while people keep talking;
     // anything a push missed turns up here and is shown too.
     void KeepChatSoon(string room)
@@ -97,7 +97,7 @@ public partial class MainWindow
     async Task NotifyChat(string id)
     {
         if (Api is null) return;
-        var rooms = await Archive.LocalRooms(await Api.Get<ChatRoom[]>("api/chats"));
+        var rooms = await Archive.LocalRooms(await Api.Get<ChatRoom[]>("api/chats")); CountChats(rooms);
         // Someone leaving or a room being made changes nothing to read; only a newer message from someone else does.
         if (rooms.FirstOrDefault(r => r.Id == id) is not { Unread: > 0 } room || room.LastAt <= chatSeen.GetValueOrDefault(id)) { foreach (var known in rooms) chatSeen[known.Id] = known.LastAt; return; }
         if (MutedRooms.Contains(id) || Reading(id)) { chatSeen[id] = room.LastAt; return; }
@@ -134,7 +134,7 @@ public partial class MainWindow
         catch(ApiRequestException e) when(e.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Forbidden) { }
         if(source!=Api)return;
         courseDuty=courses;
-        ShowFeatures();
+        ShowFeatures(); RefreshBadges();
         foreach(var window in SessionWindows)
         {
             var open=window switch{CourseWindow=>courseDuty,ChatWindow=>Feature("chat"),SurveyWindow=>Feature("survey"),WorkWindow=>Feature("tasks"),OfficeWindow{Administrative:false}=>Feature("calendar")||Feature("rooms"),_=>true};

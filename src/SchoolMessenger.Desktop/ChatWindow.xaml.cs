@@ -120,7 +120,7 @@ public partial class ChatWindow : Window, IUnsaved
     async Task SetMuted(ChatRoom room)
     {
         if (!main.MutedRooms.Add(room.Id)) main.MutedRooms.Remove(room.Id);
-        main.SavePreferences(); await ReloadRooms();
+        main.SavePreferences(); await ReloadRooms(); main.RefreshBadges("chat");
     }
     async void LeaveRoom(object sender, RoutedEventArgs e)
     {

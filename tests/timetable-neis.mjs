@@ -201,7 +201,8 @@ try{
  const approval=await requestSwap(complete);
  // Once its first lesson has started, a waiting request cannot be approved and says why (the test server's clock is moved).
  await admin.request('dev/clock','POST',{at:Date.parse(thursday+'T10:00:00+09:00')});
- try{assert.match((await duty.request('timetable/swaps')).find(s=>s.id===approval.id).hold??'',/이미 시작했거나 지났습니다/);}
+ try{assert.match((await duty.request('timetable/swaps')).find(s=>s.id===approval.id).hold??'',/이미 시작했거나 지났습니다/);
+  assert.match((await duty.request('timetable/swaps/approve','POST',{candidateId:'',swapIds:[approval.id],clientId:uid()},409)).error,/승인할 수 없습니다.*이미 시작했거나 지났습니다/);}
  finally{await admin.request('dev/clock','POST',{at:null});}
  assert.equal((await duty.request('timetable/swaps')).find(s=>s.id===approval.id).hold??null,null);
  check('a waiting exchange whose lesson has started is held with the reason, and approvable again before that');
@@ -431,6 +432,27 @@ try{
  assert.equal(teacherOf(remembered,firstClass),twinA.user.id);assert.equal(teacherOf(remembered,secondClass),twinB.user.id);
  await duty.request('timetable/preview','POST',{draftId:again2.draftId,draftIds:[again2.draftId],start:'',end:'',classes:[],teachers:[{source:'가상동명',subject:'수학',id:twinA.user.id},{source:'가상동명',subject:'수학',id:twinB.user.id}]},400);
  check('same-named teachers are told apart by subject: the manager picks an account per subject once and later uploads reuse it');
+ // A classroom file as a school takes it from NEIS: a stretch of dates with one already gone, a Saturday off, a school festival and
+ // an exam whose cell names two people. The day gone and the Saturday are left out; the festival and the exam show by name, as nobody's lesson.
+ const gone=new Date(date(0));gone.setUTCDate(gone.getUTCDate()-14);
+ const cap=d=>`${dayText(d).replaceAll('-','.')}.\n(${'일월화수목금토'[d.getUTCDay()]}요일)`;
+ const neisHead=[{},{},{},{1:'전체시간표 (강의실)'},{1:`${year} 학년도 ${semester} 학기 1 학년`},{1:'일자',2:'교시',3:'1학년'},{3:'1(1학년 1반)',4:'2(1학년 2반)'}];
+ const goneRow={1:cap(gone),2:'1.0',3:lesson(1,0,0),4:lesson(2,0,0)};
+ const month=book([...neisHead,goneRow,{1:cap(date(0)),2:'1.0',3:lesson(1,0,0),4:lesson(2,0,0)},{2:'2.0',3:lesson(1,0,1),4:lesson(2,0,1)},
+  {1:cap(date(1)),2:'1.0',3:'춘당제',4:'춘당제'},{2:'2.0',3:'2차 시험-국어(가상교사_가상담당)',4:'2차 시험-국어(가상교사_가상담당)'},{1:cap(date(5)),2:'1.0',3:'토요휴업일',4:'토요휴업일'}],
+  ['B9:B10','B11:B12']);
+ const monthDraft=await duty.upload(month,'1학년 강의실별 조회(기간).xlsx');const read=monthDraft.workbook.cells;
+ assert.ok(!read.some(c=>c.date===dayText(date(5))));
+ const festival=read.find(c=>c.date===dayText(date(1))&&c.classKey==='1학년 1반'&&c.period===1);assert.deepEqual([festival.subject,festival.teacher],['춘당제','']);
+ const exam=read.find(c=>c.date===dayText(date(1))&&c.classKey==='1학년 1반'&&c.period===2);assert.deepEqual([exam.subject,exam.teacher],['2차 시험-국어','']);
+ check('a NEIS classroom file reads days off, festivals and exams by name as nobody\'s lesson, and leaves out a Saturday off');
+ const monthPreview=await duty.request('timetable/preview','POST',{draftId:monthDraft.draftId,draftIds:[monthDraft.draftId],start:'',end:'',classes:[],teachers:[]});
+ assert.equal(monthPreview.pastDays,1);assert.deepEqual(monthPreview.batches.map(b=>b.start),[mondayText,dayText(date(1))]);
+ assert.ok(monthPreview.undone.some(u=>u.date===mondayText&&u.className==='1학년 1반'&&u.period===1&&u.subject==='음악'&&u.fileSubject==='자율·자치활동'),JSON.stringify(monthPreview.undone));
+ assert.ok(monthPreview.undone.every(u=>[mondayText,dayText(date(1))].includes(u.date)&&u.subject!==u.fileSubject));
+ const goneDraft=await duty.upload(book([...neisHead,goneRow]),'지난 주.xlsx');
+ assert.match(JSON.stringify(await duty.request('timetable/preview','POST',{draftId:goneDraft.draftId,draftIds:[goneDraft.draftId],start:'',end:'',classes:[],teachers:[]},400)),/모두 지난 날/);
+ check('days already gone stay as they were, and swaps approved here that the file would undo are listed before publishing');
  const setting='admin/timetable-feature', status='timetable/status';
  // Optional menus: every signed-in teacher reads them, only the administrator changes them.
  assert.deepEqual(await teacher.request('features'),{timetable:true,chat:true,tasks:true,survey:true,calendar:true,rooms:true,remote:true,courses:true,ai:true});

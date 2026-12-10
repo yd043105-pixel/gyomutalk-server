@@ -137,7 +137,7 @@ public partial class SurveyWindow : Window, IUnsaved
         try
         {
             var values = supplied ?? answers.Select(Given).ToArray();
-            await main.Api!.Send<JsonElement>(HttpMethod.Post, $"api/surveys/{current.Id}/answers", new { answers = values });
+            await main.Api!.Send<JsonElement>(HttpMethod.Post, $"api/surveys/{current.Id}/answers", new { answers = values }); main.RefreshBadges("survey");
             var nameless = current.Anonymous; await ShowSurvey(current.Id); await Reload(); Feedback.Text = nameless ? "익명으로 제출했습니다." : "응답을 저장했습니다. 마감 전에는 수정할 수 있습니다.";
         }
         finally { busy = false; AnswerButton.IsEnabled = current?.CanAnswer == true && !current.Closed; }

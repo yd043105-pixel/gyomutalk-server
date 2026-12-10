@@ -56,7 +56,10 @@ class Client {
     if (body instanceof FormData) options.body = body;
     else if (typeof body === 'string') { headers['Content-Type'] = 'text/plain'; options.body = body; }
     else if (body !== undefined) { headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(body); }
-    const response = await fetch(address + route, options);
+    let response = await fetch(address + route, options);
+    // The native checks use the same account just before, and the server allows 600 requests a minute per account:
+    // a refusal for that waits for the next minute once, instead of failing a check that asked for something else.
+    if (response.status === 429 && expected !== 429) { await response.text(); await new Promise(resolve => setTimeout(resolve, 61000)); response = await fetch(address + route, options); }
     this.lastSetCookies = response.headers.getSetCookie();
     this.lastHeaders = response.headers;
     for (const cookie of response.headers.getSetCookie()) { const pair = cookie.split(';')[0], index = pair.indexOf('='); this.cookies.set(pair.slice(0, index), pair.slice(index + 1)); }
@@ -129,13 +132,18 @@ try {
   assert.equal((await admin.request('/api/messages/' + group.id)).recipients.length, 3); check('broadcast recipient snapshot leaves out the server account');
   const sent = await Promise.all(Array.from({ length: 12 }, (_, i) => admin.request('/api/messages', 'POST', { clientId: randomUUID(), title: '동시 전송 ' + i, body: '동시 쓰기 검증', recipientIds: [bob.user.id], attachmentIds: [], all: false })));
   assert.equal(new Set(sent.map(m => m.id)).size, 12); check('12 concurrent sends without loss');
+  // A database held busy past its 30-second wait: the send is tried again instead of failing with 500.
+  { const held = new DatabaseSync(path.join(data, 'school.db')); held.exec('BEGIN IMMEDIATE');
+    const late = admin.request('/api/messages', 'POST', { clientId: randomUUID(), title: '잠긴 동안', body: '잠긴 동안 보냄', recipientIds: [bob.user.id], attachmentIds: [], all: false });
+    await delay(31000); held.exec('ROLLBACK'); held.close();
+    assert.equal((await late).duplicate, false); assert.match(output, /Message send retried after a busy database/); check('a send that meets a busy database is tried again instead of failing'); }
   await admin.request('/api/admin/maintenance', 'POST', {});
   const backups = readdirSync(path.join(data, 'backups')); assert.ok(backups.some(name => name.endsWith('.db')));
   assert.ok(!readFileSync(path.join(data, 'backups', backups[0])).includes(Buffer.from('교무회의 자료입니다.'))); check('SQLite backup excludes attachment contents');
   await admin.request('/api/admin/users/' + carol.user.id, 'PATCH', { name: '박행정', department: '행정실', active: false, isAdmin: false, canBroadcast: false });
   await carol.request('/api/users', 'GET', undefined, 401); check('account deactivation invalidates existing session');
   await stop(); start(); await ready();
-  assert.equal((await bob.request('/api/messages?box=received')).length, 14); check('messages survive server restart and offline delivery');
+  assert.equal((await bob.request('/api/messages?box=received')).length, 15); check('messages survive server restart and offline delivery');
   await delay(8500);
   await bob.request('/api/attachments/' + attachment.id + '/download', 'GET', undefined, 410);
   assert.ok(!existsSync(path.join(data, 'files', attachment.id))); check('expired attachment blocked and physically removed');

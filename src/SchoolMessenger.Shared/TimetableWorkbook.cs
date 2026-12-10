@@ -126,12 +126,17 @@ public static class TimetableWorkbook
             {
                 var grade=int.Parse(label.Groups[1].Value);var number=int.Parse(label.Groups[2].Value);if(grade is <1 or >3||number is <1 or >99)throw new FilePolicyException("학년·반 번호를 확인하세요: "+address);
                 var lesson=Regex.Match(value,@"^(.*)\(([^()]*)\)$",RegexOptions.Singleline);var subject=lesson.Success?lesson.Groups[1].Value.Trim():value;var teacher=lesson.Success?lesson.Groups[2].Value.Trim():"";
-                if(value.Length>0&&(!lesson.Success||subject.Length==0||teacher.Length==0))throw new FilePolicyException("과목(교사) 양식을 확인하세요: "+address);
+                // The day-by-day files also hold days off, school events and exams ("토요휴업일", "2차 시험-국어(이름_이름)"):
+                // shown in the class by name, nobody's own lesson.
+                if(kind!="base"&&value.Length>0&&(!lesson.Success||subject.Length==0||teacher.Length==0||teacher.Contains('_'))){subject=lesson.Success&&lesson.Groups[1].Value.Trim().Length>0?lesson.Groups[1].Value.Trim():value.Trim();teacher="";}
+                else if(value.Length>0&&(!lesson.Success||subject.Length==0||teacher.Length==0))throw new FilePolicyException("과목(교사) 양식을 확인하세요: "+address);
                 if(subject.Length>200||teacher.Length>100)throw new FilePolicyException("과목·교사 이름이 너무 깁니다: "+address);
                 cells.Add(new($"{grade}학년 {number}반",grade,number,day,period,subject,teacher,sheet.Name+"!"+address,when));
             }
         }
         if(kind=="auto")throw new FilePolicyException("시간표 머리글을 찾을 수 없습니다.");
+        // A weekend with only a day-off label has nothing to publish.
+        var closed=cells.Where(c=>c.Date is not null&&c.Day>=6).GroupBy(c=>c.Date).Where(g=>g.All(c=>c.Teacher.Length==0)).Select(g=>g.Key).ToHashSet();cells.RemoveAll(c=>c.Date is not null&&closed.Contains(c.Date));
         var dates=cells.Select(c=>c.Date).Where(d=>d is not null).Distinct().ToArray();if(dates.Length==1)date=dates[0];
         if(kind!="changes"&&cells.Count==0||cells.Count>10_000||kind=="base"&&cells.All(c=>c.Subject.Length==0)||cells.GroupBy(c=>(c.ClassKey,c.Date,c.Day,c.Period)).Any(g=>g.Count()>1)||kind=="daily"&&dates.Length==0)throw new FilePolicyException("시간표가 비어 있거나 학급·교시가 중복되었습니다.");
         return new(kind,year,semester,date,cells.ToArray());

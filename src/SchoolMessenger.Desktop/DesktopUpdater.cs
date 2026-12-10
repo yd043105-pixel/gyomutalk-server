@@ -212,6 +212,7 @@ internal static class DesktopUpdater
             }).Where(o=>o is not null).MaxBy(o=>o!.Version);
         }
     }
+    internal const string ServerNote="‘업데이트 설치’를 누르면 서버를 정상 중지하고 전체 백업한 뒤 설치하고 다시 켭니다. 그동안 교직원 PC 연결이 몇 분 끊깁니다. 설치파일의 게시자 서명을 확인한 뒤 설치합니다.";
     internal const string StoppedNote="서버가 모두 멈춰 있어 지금 설치합니다. 설치를 마치면 관리자 프로그램과 방금 멈춘 서버를 다시 켭니다.";
     // Returns "install", "skip" or "later".
     internal static string ShowOffer(Window? from,UpdateOffer offer,string current,string app,Action<Window>? shown=null,int countdown=0,string? note=null)
@@ -229,7 +230,7 @@ internal static class DesktopUpdater
         var title=Text(app+((app[^1]-0xAC00)%28==0?"를":"을")+" 업데이트할 수 있습니다",18,"Ink",FontWeights.SemiBold);title.Margin=new Thickness(0,10,0,3);header.Children.Add(title);
         header.Children.Add(Text("지금 사용 중인 버전은 "+current+"입니다.",12.5,"Muted",FontWeights.Normal));
         var footer=new StackPanel{Margin=new Thickness(0,14,0,0)};DockPanel.SetDock(footer,Dock.Bottom);
-        footer.Children.Add(Text(note??"설치파일의 게시자 서명을 확인한 뒤 설치합니다. 설치하는 동안 프로그램이 잠시 닫힙니다.",12,"Muted",FontWeights.Normal));
+        footer.Children.Add(Text(note??(product=="server"?ServerNote:"설치파일의 게시자 서명을 확인한 뒤 설치합니다. 설치하는 동안 프로그램이 잠시 닫힙니다."),12,"Muted",FontWeights.Normal));
         var actions=new DockPanel{Margin=new Thickness(0,18,0,0),LastChildFill=false};footer.Children.Add(actions);
         Button Action(string label,string value,string? style,Dock dock)
         {var button=new Button{Content=label,MinWidth=76,Margin=new Thickness(dock==Dock.Right?8:0,0,0,0)};if(style is not null)button.SetResourceReference(FrameworkElement.StyleProperty,style);button.Click+=(_,_)=>{choice=value;dialog.Close();};DockPanel.SetDock(button,dock);actions.Children.Add(button);return button;}

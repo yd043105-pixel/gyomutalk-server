@@ -86,8 +86,10 @@ public sealed class SwapEngine
         return calendar[date] = (day / 7, day);
     }
     // A time kept out of trades: shown to everyone, binding on everyone but the timetable manager.
-    // Kept out of trades: a subject the manager keeps (creative activities) or a weekly time they keep.
+    // Kept out of trades: a subject the manager keeps (creative activities) or a weekly time they keep, and a day off,
+    // school event or exam from a NEIS day file, which names no teacher.
     public bool IsFixed(TimetablePosition position) =>
+        lessons.TryGetValue(position, out var named) && named.TeacherName.Length == 0 ||
         Data.KeptSubjects is { Length: > 0 } kept && lessons.TryGetValue(position, out var lesson) && kept.Contains(lesson.Subject) ||
         Data.FixedTimes.Length > 0 && DateOnly.TryParseExact(position.Date, "yyyy-MM-dd", out var day) && Data.FixedTimes.Any(t =>
             t.Weekday == ((int)day.DayOfWeek + 6) % 7 + 1 && t.Period == position.Period && (t.Grade == 0 || Data.Grades.GetValueOrDefault(position.ClassId) == t.Grade));

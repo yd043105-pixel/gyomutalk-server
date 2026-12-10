@@ -45,7 +45,9 @@ static class Downloads
     // Left click: into the folder, then the file opens. A file of the same name already there is the teacher's call:
     // 덮어쓰기 replaces it, 파일명 변경 saves "이름 (2)", 건너뛰기 keeps it and opens it, 취소 does nothing.
     // Returns the saved path, or null when nothing was saved.
-    internal static async Task<string?> ToFolder(Window owner, Api api, Attachment file)
+    internal static async Task<string?> ToFolder(Window owner, Api api, Attachment file) => await ToFolder(owner, api, file, true);
+    // open: a single file opens once received; 모두 받기 opens the folder at the end instead of every file.
+    static async Task<string?> ToFolder(Window owner, Api api, Attachment file, bool open)
     {
         Directory.CreateDirectory(Folder);
         var path = Path.Combine(Folder, CleanName(file.Name));
@@ -55,13 +57,13 @@ static class Downloads
                 ["취소", "건너뛰기", "파일명 변경", "덮어쓰기"], 0))
             {
                 case 0: return null;
-                case 1: Open(owner, path); return null;
+                case 1: if (open) Open(owner, path); return null;
                 case 2: path = FreePath(file.Name); break;
             }
         }
         else if (Directory.Exists(path)) path = FreePath(file.Name);
         if (!await AttachmentTransferWindow.Save(owner, api, file.Id, path)) return null;
-        Open(owner, path);
+        if (open) Open(owner, path);
         return path;
     }
 
@@ -119,6 +121,17 @@ static class Downloads
 
     static Task Act(Window owner, Api? api, Func<Attachment?> file, Func<Func<Task>, Task> run, Action<string> report, Func<Window, Api, Attachment, Task<string?>> how) =>
         run(async () => { if (api is not null && file() is { } chosen && await how(owner, api, chosen) is { } path) report(Saved(path)); });
+
+    // 모두 받기: every file that can still be received goes into GyomutalkFiles, one after another (a name already there is
+    // asked about as for one file), and the folder opens on the last one.
+    internal static Task ReceiveAll(Window owner, Api? api, IReadOnlyList<Attachment> files, Func<Func<Task>, Task> run, Action<string> report) =>
+        run(async () =>
+        {
+            if (api is null) return; var saved = new List<string>();
+            foreach (var file in files.Where(f => f.Available)) if (await ToFolder(owner, api, file, false) is { } path) saved.Add(path);
+            if (saved.Count == 0) return;
+            ShowInFolder(saved[^1]); report($"{saved.Count}개를 받았습니다 · {Folder}");
+        });
 
     // A click on a received file.
     internal static Task Receive(Window owner, Api? api, Func<Attachment?> file, Func<Func<Task>, Task> run, Action<string> report) =>

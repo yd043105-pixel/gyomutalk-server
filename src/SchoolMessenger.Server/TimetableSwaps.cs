@@ -530,9 +530,11 @@ public sealed partial class Timetables
             if (complete.Contains(id)) return;
             var swap = GetSwap(id);
             if (swap.Status == "approved" && !selected.Contains(id)) { complete.Add(id); return; }
-            if (swap.Status != "pending" || !selected.Contains(id) || !visiting.Add(id) ||
-                swap.Changes.Any(c => string.CompareOrdinal(c.Position.Date, TimetableData.Today) < 0))
+            if (swap.Status != "pending" || !selected.Contains(id) || !visiting.Add(id))
                 throw new FilePolicyException("대기 중인 선행 신청을 함께 선택하세요. 반려·취소된 신청에 연결된 교체는 다시 검토해야 합니다.", 409);
+            // Said as it is, not as a missing predecessor: the same words the request list shows for a lesson that has begun.
+            if (swap.Changes.Any(c => string.CompareOrdinal(c.Position.Date, TimetableData.Today) < 0))
+                throw new FilePolicyException($"{swap.OwnerName} 선생님의 신청은 승인할 수 없습니다. 수업이 이미 시작했거나 지났습니다. 반려한 뒤 다시 신청하게 해 주세요.", 409);
             foreach (var preceding in swap.Dependencies) Visit(preceding);
             visiting.Remove(id);
             complete.Add(id);

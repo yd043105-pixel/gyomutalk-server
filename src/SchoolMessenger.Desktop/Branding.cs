@@ -44,6 +44,30 @@ static class Branding
         var previous = tray; target.Icon = tray = next; previous?.Dispose();
         return next;
     }
+    // Closed to the tray, the window has no taskbar button: the tray mark carries the count at its upper right instead,
+    // as the taskbar button does. Nothing waiting gives the plain mark.
+    static System.Drawing.Icon? badgedTray;
+    public static void TrayFor(System.Windows.Forms.NotifyIcon target, int count, Brush fill)
+    {
+        if (count <= 0 || System.Windows.Application.Current.Resources["AppIcon"] is not BitmapSource image) { TrayFor(target); badgedTray?.Dispose(); badgedTray = null; return; }
+        const int size = 64; var text = MainWindow.BadgeText(count);
+        var radius = text.Length > 2 ? 22.0 : 19.0;
+        var visual = new DrawingVisual();
+        using (var context = visual.RenderOpen())
+        {
+            context.DrawImage(image, new Rect(0, 0, size, size));
+            context.DrawEllipse(fill, new Pen(Brushes.White, 3), new Point(size - radius - 1, radius + 1), radius, radius);
+            var label = new FormattedText(text, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal), text.Length > 2 ? 17 : text.Length > 1 ? 23 : 28, Brushes.White, 1);
+            context.DrawText(label, new Point(size - radius - 1 - label.Width / 2, radius + 1 - label.Height / 2));
+        }
+        var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32); bitmap.Render(visual);
+        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = new MemoryStream(); encoder.Save(stream); stream.Position = 0;
+        using var drawn = new System.Drawing.Bitmap(stream);
+        var handle = drawn.GetHicon(); var next = (System.Drawing.Icon)System.Drawing.Icon.FromHandle(handle).Clone(); DestroyIcon(handle);
+        var previous = badgedTray; target.Icon = badgedTray = next; previous?.Dispose();
+    }
     static System.Drawing.Icon LoadIcon(string name)
     {
         using var stream=System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Assets/"+name+".ico"))!.Stream;

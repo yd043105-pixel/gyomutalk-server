@@ -95,7 +95,7 @@ public sealed partial class TimetableWindow:Window,IUnsaved
         {
             var tools=new WrapPanel{Margin=new Thickness(0,4,0,8)};body.Children.Add(tools);
             void Tool(string label,Func<Task> action){var b=new Button{Content=label,Margin=new Thickness(0,0,4,0)};b.SetResourceReference(StyleProperty,"SubtleButton");b.Click+=async(_,_)=>await Run(action);tools.Children.Add(b);}
-            if(CanManageSchedule){if(hasTimetable)Tool("시간표 올리기",Choose);Tool("게시 이력 · 취소",History);}
+            if(CanManageSchedule){if(hasTimetable){Tool("시간표 올리기",Choose);Tool("나이스 파일 받는 방법",()=>{ScheduleGuide(1).ShowDialog();return Task.CompletedTask;});}Tool("게시 이력 · 취소",History);}
             if(setup.GetProperty("isAdmin").GetBoolean())Tool("시간표 담당자 · 담임 연결",Administration);
         }
         var pending=setup.GetProperty("pending").GetInt32();if(pending>0)body.Children.Add(AdminUi.Label("앱 전달 대기 "+pending+"건 · 외부 연결이 복구되면 재시도합니다.","Muted",12));
@@ -142,11 +142,11 @@ public sealed partial class TimetableWindow:Window,IUnsaved
         }
         if(days.Any(d=>d.MissingClasses.Length>0))view.Children.Add(AdminUi.Label("일부 학급의 적용 가능한 기초시간표가 없습니다.","Warning",12));
         var periods=SchoolDay.Lessons(grade is >=1 and <=3?grade:1,7).ToList();foreach(var extra in lessons.Select(s=>s.Period).Distinct().Where(p=>p>7).Order())periods.Add(SchoolDay.Lessons(grade is >=1 and <=3?grade:1).FirstOrDefault(p=>p.Number==extra)??new SchoolPeriod(extra,extra+"교시","","",true));
-        TextBlock Lesson(TimetableSlot s,double size)
+        TextBlock Lesson(TimetableSlot s,double size,bool teacher=true)
         {
             // The teacher sits right beside the subject, as in the NEIS tables; my own lessons say the class instead.
             var line=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=size};line.SetResourceReference(TextBlock.ForegroundProperty,s.Changed?"ChangeInk":"Blue");
-            line.Inlines.Add(new System.Windows.Documents.Run(s.Subject){FontWeight=FontWeights.SemiBold});if(!mine&&s.TeacherName.Length>0)line.Inlines.Add(new System.Windows.Documents.Run(" "+string.Join('⁠',s.TeacherName.ToCharArray())){FontSize=size-1,FontWeight=FontWeights.Normal});return line;
+            line.Inlines.Add(new System.Windows.Documents.Run(s.Subject){FontWeight=FontWeights.SemiBold});if(teacher&&!mine&&s.TeacherName.Length>0)line.Inlines.Add(new System.Windows.Documents.Run(" "+string.Join('⁠',s.TeacherName.ToCharArray())){FontSize=size-1,FontWeight=FontWeights.Normal});return line;
         }
         string? Before(TimetableSlot s)=>s.Changed?"변경 전: "+(s.BeforeSubject.Length==0?"수업 없음":s.BeforeSubject+" · "+s.BeforeTeacher):null;
         if(weekly)
@@ -171,8 +171,15 @@ public sealed partial class TimetableWindow:Window,IUnsaved
                     foreach(var e in At(shown[c].Date,periods[r].Number))cell.Children.Add(EventTag(e,false));
                     foreach(var s in slots)
                     {
-                        var content=new StackPanel();content.Children.Add(Lesson(s,13));if(mine||s.Changed)content.Children.Add(AdminUi.Label((mine?s.ClassName:"")+(s.Changed?(mine?" · ":"")+"변경":""),s.Changed?"ChangeInk":"Muted",11));
-                        var card=new Border{Child=content,Padding=new Thickness(5,0,5,0),CornerRadius=new CornerRadius(6),Margin=new Thickness(0,0,0,1),ToolTip=Before(s)};card.SetResourceReference(Border.BackgroundProperty,s.Changed?"ChangeTint":"Pale");cell.Children.Add(card);
+                        // Two lines in every view: the subject, then the class (내 수업) or the teacher (a class), so a class
+                        // week is as tall as one's own. A lesson changed from the base timetable (an approved swap, a NEIS
+                        // daily file) is yellow with a darker bar on its left, and says what it was on hover.
+                        var content=new StackPanel();content.Children.Add(Lesson(s,13,false));
+                        var who=mine?s.ClassName:s.TeacherName;var note=who+(s.Changed?(who.Length>0?" · ":"")+"변경":"");
+                        if(note.Length>0)content.Children.Add(AdminUi.Label(note,s.Changed?"ChangeInk":"Muted",11));
+                        var card=new Border{Child=content,Padding=new Thickness(s.Changed?3:5,0,5,0),CornerRadius=new CornerRadius(6),Margin=new Thickness(0,0,0,1),ToolTip=Before(s),
+                            BorderThickness=new Thickness(s.Changed?3:0,0,0,0),Tag=s.Changed?"changed-lesson":"lesson"};
+                        card.SetResourceReference(Border.BackgroundProperty,s.Changed?"ChangeTint":"Pale");if(s.Changed)card.SetResourceReference(Border.BorderBrushProperty,"ChangeLine");cell.Children.Add(card);
                     }
                     var host=new Border{Child=cell,BorderThickness=new Thickness(0,1,0,0),MinHeight=34};host.SetResourceReference(Border.BorderBrushProperty,"Line");if(shown[c].Date==today)host.SetResourceReference(Border.BackgroundProperty,"Subtle");Place(host,r+1,c+1);
                 }
@@ -189,7 +196,7 @@ public sealed partial class TimetableWindow:Window,IUnsaved
                 var period=periods.FirstOrDefault(p=>p.Number==s.Period);var row=new DockPanel();var left=new StackPanel{Width=112};left.Children.Add(AdminUi.Label(period?.Label.Split(' ')[0]??s.Period+"교시","Ink",13,true));if(period is{Start.Length:>0})left.Children.Add(AdminUi.Label(period.Start+" ~ "+period.End,"Faint",11));DockPanel.SetDock(left,Dock.Left);row.Children.Add(left);
                 if(s.Changed){var changed=AdminUi.Label("변경","ChangeInk",12,true);changed.VerticalAlignment=VerticalAlignment.Center;DockPanel.SetDock(changed,Dock.Right);row.Children.Add(changed);}
                 var middle=new StackPanel();middle.Children.Add(Lesson(s,13));if(mine)middle.Children.Add(AdminUi.Label(s.ClassName,"Muted",12));if(Before(s) is{} before)middle.Children.Add(AdminUi.Label(before,"ChangeInk",11));row.Children.Add(middle);
-                var card=AdminUi.Card(row,16);card.Margin=new Thickness(0,0,0,8);if(s.Changed)card.SetResourceReference(Border.BackgroundProperty,"ChangeTint");view.Children.Add(card);
+                var card=AdminUi.Card(row,16);card.Margin=new Thickness(0,0,0,8);if(s.Changed){card.SetResourceReference(Border.BackgroundProperty,"ChangeTint");card.SetResourceReference(Border.BorderBrushProperty,"ChangeLine");card.BorderThickness=new Thickness(4,1,1,1);}view.Children.Add(card);
             }
             if(!mine&&grade is >=1 and <=3)view.Children.Add(AdminUi.Label(string.Join(" · ",SchoolDay.Schedule(grade).Where(p=>!p.Lesson).Select(p=>p.Label)),"Faint",11));
         }
@@ -331,16 +338,35 @@ public sealed partial class TimetableWindow:Window,IUnsaved
         var ids=imports.Select(i=>i.Value.GetProperty("draftId").GetString()!).ToArray();
         var links=teacherLinks.Where(c=>c.Value.SelectedItem is Choice).Select(c=>new TimetableLink(c.Key.Name,((Choice)c.Value.SelectedItem).Id,c.Key.Subject)).ToArray();
         var value=await api.Send<JsonElement>(HttpMethod.Post,"api/timetable/preview",new TimetablePreviewRequest(ids[0],start?.SelectedDate?.ToString("yyyy-MM-dd")??"",end?.SelectedDate?.ToString("yyyy-MM-dd")??"",[],links,ids));
+        ShowPreview(value);
+    }
+    // 게시 전 확인: what changes, days left as they were, swaps approved here that the file would undo.
+    void ShowPreview(JsonElement value)
+    {
         candidate=value.GetProperty("candidateId").GetString();requestId=Guid.NewGuid().ToString("N");pageScroll.ScrollToTop();
         ResetBody();body.Children.Add(AdminUi.Heading(publishingSwaps.Length == 0 ? "게시 전 확인" : $"교체 신청 {publishingSwaps.Length}건 승인·게시",22));var count=value.GetProperty("changedCount").GetInt32();
         var description=count>0?$"달라지는 수업 {count}개 · 게시하면 관련 선생님과 담임 선생님께 알림이 갑니다."
             :publishingSwaps.Length>0?"지금 시간표와 달라지는 수업이 없습니다. 게시하면 관련 선생님께 승인 알림이 갑니다."
             :"지금 시간표와 달라지는 수업이 없습니다. 게시해도 알림은 가지 않습니다.";
         var intro=AdminUi.Label(description);intro.Margin=new Thickness(0,8,0,16);body.Children.Add(intro);body.Children.Add(feedback);
+        // An older server sends neither of these: nothing more is shown.
+        if(value.TryGetProperty("pastDays",out var past)&&past.GetInt32()>0){var note=AdminUi.Label($"파일의 지난 날짜 {past.GetInt32()}일은 그대로 두고 오늘부터 반영합니다.","Muted",12);note.Margin=new Thickness(0,0,0,12);body.Children.Add(note);}
+        if(value.TryGetProperty("undone",out var undone)&&undone.GetArrayLength() is var lost and >0)
+        {
+            var warn=new StackPanel();warn.Children.Add(AdminUi.Label($"교무톡에서 승인한 교체 {lost}건이 이 파일에는 없어 되돌아갑니다","ChangeInk",13,true));
+            var hint=AdminUi.Label("나이스에 아직 입력하지 않았다면 입력한 뒤 다시 받아 올려 주세요. 그대로 게시하면 파일대로 바뀝니다.","Muted",12);hint.TextWrapping=TextWrapping.Wrap;hint.Margin=new Thickness(0,4,0,8);warn.Children.Add(hint);
+            foreach(var u in undone.EnumerateArray().Take(10))
+            {
+                string Lesson(string subject,string teacher)=>u.GetProperty(subject).GetString() is{Length:>0} s?s+(u.GetProperty(teacher).GetString() is{Length:>0} t?"("+t+")":""):"수업 없음";
+                warn.Children.Add(AdminUi.Label($"{u.GetProperty("date").GetString()} · {u.GetProperty("className").GetString()} {u.GetProperty("period")}교시 · {Lesson("subject","teacher")} → {Lesson("fileSubject","fileTeacher")}","Ink",12));
+            }
+            if(lost>10)warn.Children.Add(AdminUi.Label($"외 {lost-10}건","Muted",12));
+            var card=AdminUi.Card(warn,14);card.Tag="undone-swaps";card.SetResourceReference(Border.BackgroundProperty,"ChangeTint");card.Margin=new Thickness(0,0,0,12);body.Children.Add(card);
+        }
         var list=new StackPanel();var shown=0;
         foreach(var c in value.GetProperty("changes").EnumerateArray())
         {
-            if(++shown>40)break;var line=new StackPanel{Margin=new Thickness(0,0,0,10)};string Lesson(string subject,string teacher)=>c.GetProperty(subject).GetString() is{Length:>0} s?s+"("+c.GetProperty(teacher).GetString()+")":"수업 없음";
+            if(++shown>40)break;var line=new StackPanel{Margin=new Thickness(0,0,0,10)};string Lesson(string subject,string teacher)=>c.GetProperty(subject).GetString() is{Length:>0} s?s+(c.GetProperty(teacher).GetString() is{Length:>0} t?"("+t+")":""):"수업 없음";
             line.Children.Add(AdminUi.Label($"{c.GetProperty("date").GetString()} · {c.GetProperty("className").GetString()} {c.GetProperty("period")}교시","Ink",13,true));line.Children.Add(AdminUi.Label(Lesson("beforeSubject","beforeTeacher")+" → "+Lesson("subject","teacher"),"Muted",12));list.Children.Add(line);
         }
         if(count>40)list.Children.Add(AdminUi.Label($"외 {count-40}개","Muted",12));if(count>0)body.Children.Add(AdminUi.Card(list,16));

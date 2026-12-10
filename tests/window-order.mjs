@@ -37,6 +37,10 @@ try{
     for(const room of rooms)db.prepare('INSERT INTO TimetableClasses VALUES(?,?,?)').run(room.id,room.name,room.grade);
     const payload={id:batch,revision:1,owner,clientId:client,kind:'base',year:monday.getUTCFullYear(),semester:2,start:date(0),end:date(27),date:null,fileName:'가상시간표.xlsx',publishedAt:Date.now(),withdrawn:false,cells};
     db.prepare('INSERT INTO TimetableBatches(Revision,Id,Owner,ClientId,Payload,Delivered) VALUES(1,?,?,?,?,1)').run(batch,owner,client,JSON.stringify(payload));
+    // Thursday of 1학년 1반 as an approved swap leaves it: its 2교시 is another subject, so the week shows a changed lesson.
+    const daily=cells.filter(c=>c.classId===rooms[0].id&&c.day===4).map(c=>c.period===2?{...c,subject:'통합과학'}:c),dailyId=id(),dailyClient=id();
+    const dailyPayload={id:dailyId,revision:2,owner,clientId:dailyClient,kind:'daily',year:payload.year,semester:2,start:date(3),end:date(3),date:date(3),fileName:'가상 교체 승인',publishedAt:Date.now(),withdrawn:false,cells:daily};
+    db.prepare('INSERT INTO TimetableBatches(Revision,Id,Owner,ClientId,Payload,Delivered) VALUES(2,?,?,?,?,1)').run(dailyId,owner,dailyClient,JSON.stringify(dailyPayload));
   } finally { db.close(); }
   ui=spawn(sdk,[path.join(root,'src/SchoolMessenger.Desktop/bin/Debug/net10.0-windows/SchoolMessenger.dll'),'--verify-ui'],{cwd:root,windowsHide:true,env:{...process.env,SCHOOL_UI_SERVER:address,SCHOOL_UI_USER:'가상부장',SCHOOL_UI_PASSWORD:password,SCHOOL_UI_OUTPUT:path.join(output,'client-preview.png'),SCHOOL_UI_LOCALDIR:path.join(fixture,'client'),YY_WINDOW_ORDER_UI_ONLY:'1'}});
   let timeout;const code=await Promise.race([new Promise((resolve,reject)=>{ui.once('error',reject);ui.once('exit',resolve);}),new Promise(resolve=>{timeout=setTimeout(()=>resolve(-1),90000);})]);clearTimeout(timeout);

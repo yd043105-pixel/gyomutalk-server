@@ -132,7 +132,7 @@ public partial class MainWindow : Window
             chip.SetResourceReference(System.Windows.Controls.Button.ForegroundProperty,on?"OnAccent":"Muted");
         }
         Chip(AllFilter,!onlineOnly&&!awayOnly);Chip(OnlineFilter,onlineOnly);Chip(AwayFilter,awayOnly);
-        RosterTitle.Text=favoritesOnly?"즐겨찾기":"교직원";if(tray is not null)Branding.TrayFor(tray);
+        RosterTitle.Text=favoritesOnly?"즐겨찾기":"교직원";if(tray is not null){Branding.TrayFor(tray);trayShown=null;ShowBadges();}
         OrganizationButton.Tag=favoritesOnly?null:"selected";FavoritesButton.Tag=favoritesOnly?"selected":null;
         RenderTree();
     }
@@ -233,7 +233,7 @@ public partial class MainWindow : Window
         if (Api is null) return;
         if (hub is not null) await hub.DisposeAsync();
         hub = new HubConnectionBuilder().WithUrl(new Uri(Api.Address, "hub"), o => { o.Cookies = Api.Cookies; CertificatePins.Apply(o, Api.Address); }).WithAutomaticReconnect().Build();
-        hub.On<string>("NewMessage", async id => await Dispatcher.InvokeAsync(() => Run(async () => { var fresh = knownIncoming.Add(id); await RefreshMessages(); if (fresh) await NotifyUnread("message", null); })).Task.Unwrap());
+        hub.On<string>("NewMessage", async id => await Dispatcher.InvokeAsync(() => Run(async () => { var fresh = knownIncoming.Add(id); await RefreshMessages(); if (Archive.Load(id)?.SubmissionRequest == true) RefreshBadges("work"); if (fresh) await NotifyUnread("message", null); })).Task.Unwrap());
         hub.On<string>("MessageRecalled", async id => await Dispatcher.InvokeAsync(() => Run(async()=>{Archive.Remove(id);await RefreshMessages();})).Task.Unwrap());
         // Deleted on this or another of the teacher's PCs: this PC's copy goes too.
         hub.On<string>("MessageDeleted", async id => await Dispatcher.InvokeAsync(() => Run(async()=>{Archive.Remove(id);await RefreshMessages();})).Task.Unwrap());
@@ -242,7 +242,7 @@ public partial class MainWindow : Window
         // gathered for a few seconds and shown at once, instead of reloading for each one.
         hub.On<string>("ReadChanged", _ => { Dispatcher.InvokeAsync(() => Gather("read", RefreshWindows)); return Task.CompletedTask; });
         // A file handed in or taken back: the 할 일 and 제출 현황 windows that are open.
-        hub.On<string>("SubmissionChanged", _ => { Dispatcher.InvokeAsync(() => Gather("read", RefreshWindows)); return Task.CompletedTask; });
+        hub.On<string>("SubmissionChanged", _ => { Dispatcher.InvokeAsync(() => { RefreshBadges("work"); Gather("read", RefreshWindows); }); return Task.CompletedTask; });
         hub.On("PresenceChanged", () => { Dispatcher.InvokeAsync(() => Gather("people", RefreshPeople)); return Task.CompletedTask; });
         // A chat line arrives with its words (ChatEntry) and is added where it shows; the ChatChanged that follows for the same
         // room then only has the line saved, instead of every chat window fetching its room and the room list again.
@@ -252,7 +252,7 @@ public partial class MainWindow : Window
             if (chatPushedAt.TryGetValue(id, out var at) && DateTime.UtcNow - at < TimeSpan.FromSeconds(5)) { KeepChatSoon(id); return; }
             ChatChanged?.Invoke(id); if (Feature("chat")) await NotifyChat(id);
         })).Task.Unwrap());
-        hub.On<string>("SurveyChanged", id => Dispatcher.InvokeAsync(() => Run(async () => { SurveyChanged?.Invoke(id); if (Feature("survey")) await NotifySurvey(id); })).Task.Unwrap());
+        hub.On<string>("SurveyChanged", id => Dispatcher.InvokeAsync(() => Run(async () => { RefreshBadges("survey"); SurveyChanged?.Invoke(id); if (Feature("survey")) await NotifySurvey(id); })).Task.Unwrap());
         // Signed in on another computer: this one stops at once and says why, instead of finding out minutes later.
         hub.On<string>("SessionEnded", reason => Dispatcher.InvokeAsync(async () => { if (Api is null) return; await Disconnect(); LoginMessage(Api.EndedText(reason)); }).Task.Unwrap());
         hub.On("FeaturesChanged",()=>Dispatcher.InvokeAsync(()=>Run(RefreshFeatures)).Task.Unwrap());
@@ -328,8 +328,8 @@ public partial class MainWindow : Window
         if (Api is null) return;
         var unread = await Api.Get<MessageItem[]>("api/messages?box=unread");
         unreadCount = unread.Count(m => m.Title.Length > 0 || Archive.Has(m.Id)); UpdateRosterHint();
-        var count=$"{unreadCount}{(unreadCount==100?"+":"")}";UnreadCount.Text=count;ReceivedBadgeText.Text=count;
-        ReceivedBadge.Visibility=unreadCount>0?Visibility.Visible:Visibility.Collapsed;UnreadShortcut.ToolTip=$"안 읽은 메시지 {count}개";
+        var count=$"{unreadCount}{(unreadCount==100?"+":"")}";UnreadCount.Text=count;
+        UnreadShortcut.ToolTip=$"안 읽은 메시지 {count}개";ShowBadges();
     }
     async Task RefreshPeople()
     {
@@ -677,6 +677,19 @@ public partial class MainWindow : Window
     void ExitApp(object sender, RoutedEventArgs e) => CloseApp();
     // Screenshots for the download site set SCHOOL_UI_SCALE=2 so text stays sharp when shown large.
     internal static readonly double CaptureScale = double.TryParse(Environment.GetEnvironmentVariable("SCHOOL_UI_SCALE"), out var scale) && scale is > 0 and <= 4 ? scale : 1;
+    // A popup is a window of its own, so it is saved on its own, on the page colour with room for its shadow.
+    static void SavePart(FrameworkElement part, string path)
+    {
+        part.UpdateLayout(); const double room = 12; var width = part.ActualWidth + room * 2; var height = part.ActualHeight + room * 2;
+        var visual = new DrawingVisual();
+        using (var draw = visual.RenderOpen())
+        {
+            draw.DrawRectangle((Brush)Application.Current.MainWindow.FindResource("Soft"), null, new Rect(0, 0, width, height));
+            draw.DrawRectangle(new VisualBrush(part), null, new Rect(room, room, part.ActualWidth, part.ActualHeight));
+        }
+        var bitmap = new RenderTargetBitmap((int)(width * CaptureScale), (int)(height * CaptureScale), 96 * CaptureScale, 96 * CaptureScale, PixelFormats.Pbgra32); bitmap.Render(visual);
+        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap)); using var output = File.Create(path); encoder.Save(output);
+    }
     static void SavePreview(Window window, string path)
     {
         window.UpdateLayout(); var content = (FrameworkElement)VisualTreeHelper.GetChild(window, 0);
@@ -817,7 +830,7 @@ public partial class MainWindow : Window
                     if(buttonBounds.Top<-.5||buttonBounds.Bottom>NavigationLayout.ActualHeight+.5)throw new InvalidOperationException($"스크롤 없는 툴바 범위 초과 ({size.Width}×{size.Height})");
                     var icons=Descendants(button).OfType<System.Windows.Shapes.Path>().ToArray();
                     if(icons.Where(i=>i.Width>=22).Any(i=>!i.IsVisible))throw new InvalidOperationException("왼쪽 메뉴 아이콘 표시 실패");
-                    foreach(var label in Descendants(button).OfType<TextBlock>().Where(t=>t.IsVisible&&t.Name!="ReceivedBadgeText"))
+                    foreach(var label in Descendants(button).OfType<TextBlock>().Where(t=>t.IsVisible&&!t.Name.EndsWith("BadgeText",StringComparison.Ordinal)))
                     {
                         var bounds=label.TransformToAncestor(button).TransformBounds(new Rect(label.RenderSize));
                         if(bounds.Left<button.Padding.Left-.5||bounds.Right>button.ActualWidth-button.Padding.Right+.5||bounds.Top<button.Padding.Top-.5||bounds.Bottom>button.ActualHeight-button.Padding.Bottom+.5)
