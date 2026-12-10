@@ -23,6 +23,11 @@ internal sealed class RosterFolderStore
         table.ExecuteNonQuery();
         using (var columns = Store.Command(db, "SELECT 1 FROM pragma_table_info('RosterFolderSettings') WHERE name='Ordered'", tx))
             if (columns.ExecuteScalar() is null) { using var add = Store.Command(db, "ALTER TABLE RosterFolderSettings ADD COLUMN Ordered INTEGER NOT NULL DEFAULT 0", tx); add.ExecuteNonQuery(); }
+        foreach (var column in new[] { "ShowPosition", "ShowDepartment" })
+        {
+            using var has = Store.Command(db, "SELECT 1 FROM pragma_table_info('RosterFolderSettings') WHERE name=$name", tx, ("$name", column));
+            if (has.ExecuteScalar() is null) { using var add = Store.Command(db, $"ALTER TABLE RosterFolderSettings ADD COLUMN {column} INTEGER NOT NULL DEFAULT 1", tx); add.ExecuteNonQuery(); }
+        }
         using var exists = Store.Command(db, "SELECT 1 FROM RosterFolderSettings WHERE Id=1", tx);
         if (exists.ExecuteScalar() is null)
         {
@@ -75,8 +80,9 @@ internal sealed class RosterFolderStore
     }
 
     public RosterFolders Read() =>
-        store.Query("SELECT Revision,Folders,Ordered FROM RosterFolderSettings WHERE Id=1",
-            reader => new RosterFolders(reader.GetInt32(0), JsonSerializer.Deserialize<RosterFolder[]>(reader.GetString(1))!, reader.GetBoolean(2))).Single();
+        store.Query("SELECT Revision,Folders,Ordered,ShowPosition,ShowDepartment FROM RosterFolderSettings WHERE Id=1",
+            reader => new RosterFolders(reader.GetInt32(0), JsonSerializer.Deserialize<RosterFolder[]>(reader.GetString(1))!, reader.GetBoolean(2),
+                new RosterDisplay(reader.GetBoolean(3), reader.GetBoolean(4)))).Single();
 
     public IResult Save(RosterFolders request, string actor)
     {
@@ -111,12 +117,14 @@ internal sealed class RosterFolderStore
         using var db = store.Open();
         using var tx = db.BeginTransaction();
         using var update = Store.Command(db, """
-            UPDATE RosterFolderSettings SET Revision=Revision+1,Folders=$folders,Ordered=MAX(Ordered,$ordered) WHERE Id=1 AND Revision=$revision
-            """, tx, ("$folders", JsonSerializer.Serialize(folders.Values)), ("$revision", request.Revision), ("$ordered", request.Ordered ? 1 : 0));
+            UPDATE RosterFolderSettings SET Revision=Revision+1,Folders=$folders,Ordered=MAX(Ordered,$ordered),
+                ShowPosition=COALESCE($position,ShowPosition),ShowDepartment=COALESCE($department,ShowDepartment) WHERE Id=1 AND Revision=$revision
+            """, tx, ("$folders", JsonSerializer.Serialize(folders.Values)), ("$revision", request.Revision), ("$ordered", request.Ordered ? 1 : 0),
+            ("$position", request.Display is { } shown ? (shown.Position ? 1 : 0) : null), ("$department", request.Display is { } kept ? (kept.Department ? 1 : 0) : null));
         if (update.ExecuteNonQuery() != 1) return Error("다른 관리자가 조직도를 수정했습니다. 조직도 폴더 관리를 다시 열어 주세요.", 409);
         StaffAccounts.Audit(db, tx, actor, "staff.roster-folders", "school");
         tx.Commit();
-        // Once an administrator has set an order it stays, even if an older program saves the folders later.
+        // Once an administrator has set an order it stays, and so does what the 조직도 shows, even if an older program saves the folders later.
         return Results.Ok(Read());
     }
 }

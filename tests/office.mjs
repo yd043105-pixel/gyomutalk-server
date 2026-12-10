@@ -42,9 +42,9 @@ export async function officeChecks({Client,admin,password,address,data,check,sta
  await admin.request(rosterPath,'PUT',{revision:0,folders:[{...rootFolder,name:'미분류'}]},400);
  await admin.request(rosterPath,'PUT',{revision:0,folders:[rootFolder,{...rootFolder,id:id(),name:' '+rootFolder.name+' '}]},400);
  await admin.request(rosterPath,'PUT',{revision:0,folders:[{...rootFolder,memberIds:[id()]}]},400);
- assert.deepEqual(await admin.request(rosterPath,'PUT',{...rosterValues,folders:[{...rootFolder,memberIds:[registered.id,registered.id]},childFolder]}),{...rosterValues,revision:1,ordered:false});
+ assert.deepEqual(await admin.request(rosterPath,'PUT',{...rosterValues,folders:[{...rootFolder,memberIds:[registered.id,registered.id]},childFolder]}),{...rosterValues,revision:1,ordered:false,display:{position:true,department:true}});
  await admin.request(rosterPath,'PUT',rosterValues,409);
- assert.deepEqual(await peer.request(readRoster),{...rosterValues,revision:1,ordered:false});
+ assert.deepEqual(await peer.request(readRoster),{...rosterValues,revision:1,ordered:false,display:{position:true,department:true}});
  // An administrator's order of folders and of people is kept and handed to teachers; a later save by an older program does not undo it.
  const secondRoot={id:id(),parentId:null,name:'가나다 앞 폴더',memberIds:[other.id,registered.id]};
  const orderedSave=await admin.request(rosterPath,'PUT',{revision:1,folders:[rootFolder,secondRoot,childFolder],ordered:true});
@@ -52,7 +52,12 @@ export async function officeChecks({Client,admin,password,address,data,check,sta
  assert.deepEqual((await peer.request(readRoster)).folders.find(f=>f.id===secondRoot.id).memberIds,[other.id,registered.id]);
  const older=await admin.request(rosterPath,'PUT',{revision:2,folders:[rootFolder,secondRoot,childFolder]});
  assert.equal(older.ordered,true);assert.equal((await peer.request(readRoster)).ordered,true);
- await admin.request(rosterPath,'PUT',{revision:3,folders:[rootFolder,childFolder],ordered:true});
+ // What the 조직도 shows beside a name is the administrator's choice for everyone; a save from an older program keeps it.
+ const hidden=await admin.request(rosterPath,'PUT',{revision:3,folders:[rootFolder,childFolder],ordered:true,display:{position:true,department:false}});
+ assert.deepEqual(hidden.display,{position:true,department:false});assert.deepEqual((await peer.request(readRoster)).display,{position:true,department:false});
+ assert.deepEqual((await admin.request(rosterPath,'PUT',{revision:4,folders:[rootFolder,childFolder],ordered:true})).display,{position:true,department:false});
+ assert.deepEqual((await admin.request(rosterPath,'PUT',{revision:5,folders:[rootFolder,childFolder],ordered:true,display:{position:false,department:false}})).display,{position:false,department:false});
+ await admin.request(rosterPath,'PUT',{revision:6,folders:[rootFolder,childFolder],ordered:true,display:{position:true,department:false}});
  assert.ok((await admin.request('/api/admin/office/audit')).some(a=>a.action==='staff.roster-folders'));
  await teacher.request('/api/admin/office/permissions','POST',{userId:registered.id,calendarManager:true,roomManager:true},403);
  const begin=new Date(Date.now()+2*86400000);begin.setUTCHours(1,0,0,0);const iso=n=>new Date(begin.getTime()+n*3600000).toISOString();
@@ -118,9 +123,9 @@ export async function officeChecks({Client,admin,password,address,data,check,sta
  // Start the separate reactivation scenario with a new in-memory limiter; DB lockout tests above remain persistent.
  await stop();start();await ready();teacher.csrf=(await teacher.request('/api/session')).csrfToken;
  admin.csrf=(await admin.request('/api/session')).csrfToken;
- assert.deepEqual(await admin.request(readRoster),{...rosterValues,revision:4,ordered:true});
- await admin.request(rosterPath,'PUT',{revision:4,folders:[]});
- assert.deepEqual(await admin.request(readRoster),{revision:5,folders:[],ordered:true});
+ assert.deepEqual(await admin.request(readRoster),{...rosterValues,revision:7,ordered:true,display:{position:true,department:false}});
+ await admin.request(rosterPath,'PUT',{revision:7,folders:[]});
+ assert.deepEqual(await admin.request(readRoster),{revision:8,folders:[],ordered:true,display:{position:true,department:false}});
  check('roster folders enforce authorization, two levels and revisions; changes are audited and persist across restarts');
  await teacher.request('/api/activate','POST',{newPassword:password},400);
  await teacher.request('/api/activate','POST',{newPassword:personal+'-again'});await teacher.login(request.loginName,false,personal+'-again');
@@ -165,7 +170,7 @@ export async function officeChecks({Client,admin,password,address,data,check,sta
  }
  await admin.request(rosterPath,'PUT',{revision:0,folders:[]});
  await stop(); start(); await ready();
- assert.deepEqual(await admin.request(rosterPath),{revision:1,folders:[],ordered:false});
+ assert.deepEqual(await admin.request(rosterPath),{revision:1,folders:[],ordered:false,display:{position:true,department:true}});
  check('existing grade and duty assignments migrate once into editable folders without recreating deleted folders');
 
  // 계정 삭제: only a stopped account; the person disappears from lists and folders, cannot sign in, the login name is free again, and their event stays as "삭제된 사용자".

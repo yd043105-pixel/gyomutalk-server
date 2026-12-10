@@ -24,7 +24,7 @@ public partial class MainWindow : Window
     bool syncingRosterChecks;
     readonly HashSet<long> knownTimetables = new();
     Person[] people = [];
-    RosterFolder[]? rosterFolders; bool rosterOrdered;
+    RosterFolder[]? rosterFolders; bool rosterOrdered; RosterDisplay rosterDisplay = RosterDisplay.Both;
     string schoolName="학교";
     bool favoritesOnly, onlineOnly, awayOnly, onlineFirst = true, schoolExpanded = true, refreshing, exiting;
     // Until the teacher picks a sort, a school that set its org chart order shows that order; one that did not shows who is on first.
@@ -339,14 +339,14 @@ public partial class MainWindow : Window
         var foldersTask = ReadRosterFolders();
         await Task.WhenAll(peopleTask, foldersTask);
         if (api != Api || version != peopleRefreshVersion) return;
-        var fresh = await peopleTask; var (folders, ordered) = await foldersTask;
-        var sameFolders = ordered == rosterOrdered && JsonSerializer.Serialize(folders) == JsonSerializer.Serialize(rosterFolders);
+        var fresh = await peopleTask; var (folders, ordered, display) = await foldersTask;
+        var sameFolders = ordered == rosterOrdered && display == rosterDisplay && JsonSerializer.Serialize(folders) == JsonSerializer.Serialize(rosterFolders);
         var same = sameFolders && fresh.SequenceEqual(people);
         // Someone going away or coming back changes only that person's mark (and place, when 접속순), unless the list is filtered by it.
         var presenceOnly = !same && sameFolders && !rosterStale && !onlineOnly && !awayOnly && fresh.Length == people.Length
             && fresh.Zip(people).All(pair => pair.First == pair.Second with { Online = pair.First.Online, Away = pair.First.Away, Mobile = pair.First.Mobile });
         var changed = presenceOnly ? fresh.Where((person, i) => person != people[i]).ToDictionary(person => person.Id) : null;
-        people = fresh; (rosterFolders, rosterOrdered) = (folders, ordered); if (!sortChosen) onlineFirst = !rosterOrdered; SortButton.Content = onlineFirst ? (rosterOrdered ? "지정순 ↕" : "이름순 ↕") : "접속순 ↕";
+        people = fresh; (rosterFolders, rosterOrdered, rosterDisplay) = (folders, ordered, display); if (!sortChosen) onlineFirst = !rosterOrdered; SortButton.Content = onlineFirst ? (rosterOrdered ? "지정순 ↕" : "이름순 ↕") : "접속순 ↕";
         selectedPeople.IntersectWith(people.Select(p => p.Id)); UpdateRosterHint();
         if (same && !rosterStale) return;
         if (changed is not null && IsVisible)
@@ -361,10 +361,10 @@ public partial class MainWindow : Window
         if (!IsVisible || WindowState == WindowState.Minimized) { rosterStale = true; return; }
         RenderTree();
 
-        async Task<(RosterFolder[]?, bool)> ReadRosterFolders()
+        async Task<(RosterFolder[]?, bool, RosterDisplay)> ReadRosterFolders()
         {
-            try { var read = await api.Get<RosterFolders>("api/roster-folders"); return (read.Folders, read.Ordered); }
-            catch (ApiRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.NotFound) { return (null, false); }
+            try { var read = await api.Get<RosterFolders>("api/roster-folders"); return (read.Folders, read.Ordered, read.Display ?? RosterDisplay.Both); }
+            catch (ApiRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.NotFound) { return (null, false, RosterDisplay.Both); }
         }
     }
     void UpdateRosterHint()
@@ -444,7 +444,7 @@ public partial class MainWindow : Window
                 panel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); panel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 panel.ColumnDefinitions.Add(new ColumnDefinition()); panel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 panel.Children.Add(check);
-                var role = string.Join(" · ", new[] { person.Position, person.Department }.Where(t => t.Length > 0).Distinct());
+                var role = rosterDisplay.Role(person.Position, person.Department);
                 if (CompactRoster)
                 {
                     var line = new TextBlock { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = role.Length > 0 ? person.Name + " · " + role : person.Name };

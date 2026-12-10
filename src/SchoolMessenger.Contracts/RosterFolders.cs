@@ -6,7 +6,17 @@ namespace SchoolMessenger.Contracts;
 
 public record RosterFolder(string Id, string? ParentId, string Name, string[] MemberIds);
 // Ordered: an administrator has set the order of the folders and of the people in each; otherwise both read 가나다 order.
-public record RosterFolders(int Revision, RosterFolder[] Folders, bool Ordered = false);
+// Display: what the 조직도 shows beside each name, set by an administrator for the whole school. An older program sends none,
+// which leaves the school's choice as it was; an older server sends none, which reads as both shown.
+public record RosterFolders(int Revision, RosterFolder[] Folders, bool Ordered = false, RosterDisplay? Display = null);
+
+public record RosterDisplay(bool Position = true, bool Department = true)
+{
+    public static readonly RosterDisplay Both = new();
+    // The faint words after a name: 직책 · 부서, leaving out what the school hides and a 부서 that repeats the 직책.
+    public string Role(string position, string department) =>
+        string.Join(" · ", new[] { Position ? position : "", Department ? department : "" }.Where(t => t.Length > 0).Distinct());
+}
 
 public record RosterGroup(string Key, string Name, string[] DirectIds, RosterGroup[] Children)
 {

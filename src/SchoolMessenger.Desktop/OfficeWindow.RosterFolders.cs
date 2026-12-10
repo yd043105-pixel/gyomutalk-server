@@ -15,7 +15,8 @@ public sealed partial class OfficeWindow
         try { snapshot = await api.Get<RosterFolders>(path); }
         catch (ApiRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.NotFound)
         { throw new InvalidOperationException("조직도 폴더를 관리하려면 학교 서버를 업데이트해 주세요."); }
-        var users = (await api.Get<JsonElement>("api/admin/users")).EnumerateArray().Select(user =>
+        var staff = (await api.Get<JsonElement>("api/admin/users")).EnumerateArray().ToArray();
+        var users = staff.Select(user =>
             (Id: Value(user, "id"), Label: Value(user, "name") + " · " + Value(user, "department") +
                 (Flag(user, "active") ? "" : " · 중지"))).OrderBy(user => user.Label).ToArray();
         var labels = users.ToDictionary(user => user.Id, user => user.Label);
@@ -34,6 +35,41 @@ public sealed partial class OfficeWindow
         var columns = new Grid { ColumnDefinitions =
             { new ColumnDefinition(), new ColumnDefinition { Width = new GridLength(16) }, new ColumnDefinition() } };
         body.Children.Add(columns);
+        // What every 조직도 shows beside a name, for the whole school; an older school server keeps no such choice, so it is not offered.
+        var display = snapshot.Display;
+        CheckBox? showPosition = null, showDepartment = null;
+        if (display is not null)
+        {
+            var panel = new StackPanel();
+            var card = AdminUi.Card(panel, 16); card.Margin = new Thickness(0, 16, 0, 0); body.Children.Add(card);
+            panel.Children.Add(AdminUi.Heading("이름 옆에 보일 정보", 16));
+            var hint = AdminUi.Label("고른 것이 모든 교직원의 조직도에 똑같이 보입니다. 숨겨도 검색과 ‘사용자 정보’에는 그대로 나옵니다.", "Muted", 12);
+            hint.TextWrapping = TextWrapping.Wrap; hint.Margin = new Thickness(0, 4, 0, 8); panel.Children.Add(hint);
+            // The boxes and the sample sit on one line, so the whole choice is seen without scrolling.
+            var boxes = new WrapPanel(); panel.Children.Add(boxes);
+            showPosition = new CheckBox { Content = "직책", IsChecked = display.Position, Margin = new Thickness(0, 0, 20, 0) };
+            showDepartment = new CheckBox { Content = "부서", IsChecked = display.Department, Margin = new Thickness(0, 0, 28, 0) };
+            AutomationProperties.SetName(showPosition, "조직도에 직책 보이기"); AutomationProperties.SetName(showDepartment, "조직도에 부서 보이기");
+            foreach (var box in new[] { showPosition, showDepartment }) { box.VerticalAlignment = VerticalAlignment.Center; boxes.Children.Add(box); }
+            // The sample is a person of the school who has both a 직책 and a 부서, so the change reads at a glance; without one, a made-up teacher.
+            var model = staff.FirstOrDefault(user => Flag(user, "active") && Value(user, "position").Length > 0 && Value(user, "department").Length > 0);
+            var (who, position, department) = model.ValueKind == JsonValueKind.Object ? (Value(model, "name"), Value(model, "position"), Value(model, "department")) : ("홍길동", "교무기획부장", "교무기획부");
+            var sample = new TextBlock { FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis };
+            AutomationProperties.SetName(sample, "조직도 미리 보기");
+            var preview = AdminUi.Card(sample, 8); preview.MinWidth = 260; preview.Padding = new Thickness(12, 6, 12, 6); preview.SetResourceReference(Border.BackgroundProperty, "Subtle");
+            var previewLabel = AdminUi.Label("미리 보기", "Muted", 12); previewLabel.Margin = new Thickness(0, 0, 8, 0); previewLabel.VerticalAlignment = VerticalAlignment.Center;
+            boxes.Children.Add(previewLabel); boxes.Children.Add(preview);
+            void Sample()
+            {
+                sample.Inlines.Clear();
+                var name = new System.Windows.Documents.Run(who) { FontWeight = FontWeights.SemiBold }; name.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Ink"); sample.Inlines.Add(name);
+                var role = new RosterDisplay(showPosition.IsChecked == true, showDepartment.IsChecked == true).Role(position, department);
+                if (role.Length > 0) { var faint = new System.Windows.Documents.Run("  " + role) { FontSize = 11.5 }; faint.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Faint"); sample.Inlines.Add(faint); }
+            }
+            void Changed(object sender, RoutedEventArgs e) { Sample(); save.IsEnabled = true; }
+            showPosition.Checked += Changed; showPosition.Unchecked += Changed; showDepartment.Checked += Changed; showDepartment.Unchecked += Changed;
+            Sample();
+        }
         var left = new StackPanel();
         var right = new StackPanel();
         columns.Children.Add(AdminUi.Card(left, 16));
@@ -182,7 +218,8 @@ public sealed partial class OfficeWindow
         };
         save.Click += async (_, _) => await Run(async () =>
         {
-            snapshot = await api.Send<RosterFolders>(HttpMethod.Put, path, new RosterFolders(snapshot.Revision, order.Select(id => folders[id]).ToArray(), true));
+            snapshot = await api.Send<RosterFolders>(HttpMethod.Put, path, new RosterFolders(snapshot.Revision, order.Select(id => folders[id]).ToArray(), true,
+                display is null ? null : new RosterDisplay(showPosition!.IsChecked == true, showDepartment!.IsChecked == true)));
             save.IsEnabled = false; error.Text = "조직도 폴더를 저장했습니다.";
         });
         Render(order.FirstOrDefault(id => folders[id].ParentId is null));
