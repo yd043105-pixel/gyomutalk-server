@@ -42,7 +42,8 @@ public sealed record TimetableBundleRule(string Id, string Name, TimetableBundle
 public sealed record TimetableBaseLesson(string ClassId, string ClassName, int Grade, string Subject, string Teachers, int Hours);
 // Vacated: other teachers' lessons the requester empties with their own (교체 도우미); the manager sees them in the reason.
 public sealed record TimetableSwapCreate(string Id, long Revision, TimetableExchange[] Exchanges, string[]? Dependencies, string? Reason, TimetablePosition[]? Vacated = null);
-public sealed record TimetableSwapDecision(string Status);
+// Note: why the timetable manager turns a request down, for the requester (optional, up to 300 characters).
+public sealed record TimetableSwapDecision(string Status, string? Note = null);
 // Fixed: the lesson sits in a time the timetable manager keeps out of trades (for example creative activities); only they move it.
 public sealed record TimetablePlanSlot(TimetablePosition Position, TimetableSlot Lesson, bool Mine, string? BundleName = null, bool Fixed = false);
 // Overlaps: lessons the request being drafted leaves at the same time as another lesson of their teacher.
@@ -76,5 +77,5 @@ public sealed record TimetableSwap(
     string[] Dependencies, TimetableExchange[] Exchanges, TimetableSwapChange[] Changes,
     string? Reviewer = null, string? ReviewerName = null, long? ReviewedAt = null, long? PublishedRevision = null,
     // Why a waiting request can no longer be approved (shown, never stored); null when nothing stands in its way.
-    string? Hold = null);
+    string? Hold = null, string? ReviewNote = null);
 public sealed record TimetableBundle(string Id, string Name, string Kind, TimetablePosition[] Slots);

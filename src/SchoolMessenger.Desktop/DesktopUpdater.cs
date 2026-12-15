@@ -163,7 +163,7 @@ internal static class DesktopUpdater
         var current=typeof(App).Assembly.GetName().Version!.ToString(3);
         try
         {
-            var offer=UpdateOffer.Parse(await http.GetStringAsync(appcast));
+            var offer=UpdateOffer.Parse(await Feed());
             try{Directory.CreateDirectory(Folder);File.WriteAllText(Path.Combine(Folder,"last-check.txt"),DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString());}catch(IOException){}
             before?.Invoke();from=from is {IsVisible:true}?from:owner;
             if(offer is null||offer.Version<=Version.Parse(current)){if(manual)Notice.Show(from,"최신 버전("+current+")을 사용하고 있습니다.","프로그램 업데이트");return;}
@@ -187,8 +187,30 @@ internal static class DesktopUpdater
             }
         }
         catch(Exception e)when(e is HttpRequestException or TaskCanceledException or XmlException or System.Text.Json.JsonException or FormatException or ArgumentException or OverflowException or IOException)
-        {before?.Invoke();if(manual)Notice.Show(from is {IsVisible:true}?from:owner,"새 버전을 확인하지 못했습니다. 학교 네트워크에서 GitHub 연결을 허용했는지 확인하세요.","프로그램 업데이트");}
+        {before?.Invoke();if(manual)Notice.Show(from is {IsVisible:true}?from:owner,CheckFailed(e),"프로그램 업데이트");}
         finally{checking=false;}
+    }
+    // A school network that drops one connection, or GitHub busy for a moment, is tried once more before giving up.
+    static async Task<string> Feed()
+    {
+        try{return await http.GetStringAsync(appcast);}
+        catch(Exception e)when(e is HttpRequestException{StatusCode:null or >=System.Net.HttpStatusCode.InternalServerError} or TaskCanceledException)
+        {await Task.Delay(3000);return await http.GetStringAsync(appcast);}
+    }
+    // Why the check failed, with what to do: an answer that never came, GitHub busy, an address the school network blocks,
+    // or a list that could not be read. The last line keeps the exact reason (and the address) for whoever helps.
+    internal static string CheckFailed(Exception e)
+    {
+        var text=e switch
+        {
+            TaskCanceledException=>"GitHub가 20초 안에 답하지 않았습니다. 학교 인터넷이 느리거나 GitHub가 잠시 바쁜 것일 수 있습니다. 몇 분 뒤 ‘지금 확인’을 다시 누르세요.",
+            HttpRequestException{StatusCode:>=System.Net.HttpStatusCode.InternalServerError}=>"GitHub가 잠시 응답하지 않습니다. 몇 분 뒤 ‘지금 확인’을 다시 누르세요.",
+            HttpRequestException{StatusCode:not null}=>"GitHub에서 업데이트 목록을 찾지 못했습니다. 잠시 뒤 다시 확인하세요.",
+            HttpRequestException=>"이 PC에서 GitHub의 업데이트 파일 주소에 연결하지 못했습니다. 다른 사이트가 열린다면 학교 인터넷 차단(유해 사이트 차단·방화벽)이 github.com 또는 release-assets.githubusercontent.com을 막고 있을 수 있습니다. 정보 담당자에게 두 주소를 허용해 달라고 요청하세요.",
+            _=>"GitHub에서 받은 업데이트 목록을 읽지 못했습니다. 잠시 뒤 다시 확인하세요."
+        };
+        var detail=e is HttpRequestException{StatusCode:{} code}?"GitHub 응답 "+(int)code:e.Message+(e.InnerException is {} inner&&inner.Message!=e.Message?" · "+inner.Message:"");
+        return text+"\n\n자세한 내용: "+detail;
     }
     internal sealed record UpdateOffer(Version Version,IReadOnlyList<(string Name,string[] Items)> Sections,string Url="",string Signature="",long Length=0,string[]? BriefLines=null)
     {

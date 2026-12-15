@@ -468,9 +468,13 @@ public sealed partial class Timetables
         if (request.Status == "rejected") RequireManager(user);
         else if (swap.Owner != user) throw new FilePolicyException("본인 신청만 취소할 수 있습니다.", 403);
         if (swap.Status != "pending") throw new FilePolicyException("이미 처리된 신청입니다.", 409);
-        var result = Reviewed(swap, user, request.Status);
-        Data.Execute("UPDATE TimetableSwaps SET Status=$status,Payload=$payload WHERE Id=$id AND Status='pending'",
+        var note = request.Status == "rejected" ? request.Note?.Trim() : null;
+        if (note is { Length: > 300 } || note?.Any(char.IsControl) == true) throw new FilePolicyException("반려 사유는 줄바꿈 없이 300자까지 적을 수 있습니다.");
+        var result = Reviewed(swap, user, request.Status) with { ReviewNote = string.IsNullOrEmpty(note) ? null : note };
+        var changed = Data.Execute("UPDATE TimetableSwaps SET Status=$status,Payload=$payload WHERE Id=$id AND Status='pending'",
             ("$status", result.Status), ("$payload", Payload(result)), ("$id", id));
+        // The requester hears of a turned-down request at once; a program that is off finds it when it next signs in.
+        if (changed == 1 && request.Status == "rejected" && swap.Owner != user) _ = TellOwner(swap.Owner, id);
         return Results.Ok(result);
     }
 
@@ -492,6 +496,11 @@ public sealed partial class Timetables
         foreach (var swap in selected)
             if (Hold(swap, projection, marks) is { } hold)
                 throw new FilePolicyException($"{swap.OwnerName} 선생님의 신청은 승인할 수 없습니다. {hold} 반려한 뒤 다시 신청하게 해 주세요.", 409);
+    }
+
+    async Task TellOwner(string owner, string id)
+    {
+        try { await Microsoft.AspNetCore.SignalR.ClientProxyExtensions.SendAsync(hub.Clients.Group(owner), "SwapDecided", id); } catch { /* The requester's program also checks when it signs in. */ }
     }
 
     TimetableSwap Reviewed(TimetableSwap swap, string reviewer, string status) =>

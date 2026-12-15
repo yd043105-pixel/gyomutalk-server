@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Windows.Input;
 using System.Windows;
 using System.Windows.Threading;
+using System.Windows.Controls;
+using System.Windows.Media;
 using Microsoft.AspNetCore.SignalR.Client;
 
 namespace SchoolMessenger.Desktop;
@@ -17,11 +19,16 @@ public partial class MainWindow
     public readonly List<string> PinnedRooms = [];
     readonly Dictionary<string, long> chatSeen = [];
     readonly HashSet<string> knownSurveys = [];
+    // The newest unread message, for the notice to name its sender and title.
+    MessageItem? latestUnread;
+    // What the last notice said, for the screen checks.
+    internal string? LastToast { get; private set; }
     public event Action<string>? ChatChanged;
     public event Action<string>? SurveyChanged;
     void ShowToast(string title, string text, string target, string? room = null)
     {
         if (DoNotDisturb.IsChecked) return;
+        LastToast = title + "|" + text;
         if (toast is null) { toast = new Toast(); toast.Closed += (_, _) => toast = null; }
         toast.Present(title, text, () => OpenNotification(target, room));
         if (!Quiet.IsChecked) System.Media.SystemSounds.Asterisk.Play();
@@ -50,7 +57,15 @@ public partial class MainWindow
         foreach (var known in rooms) chatSeen[known.Id] = known.LastAt;
         if (unreadCount + chats == 0) return;
         var goal = target == "message" && unreadCount > 0 || chats == 0 ? "message" : "chat";
-        ShowToast($"안 읽은 메시지 {unreadCount + chats}{(unreadCount == 100 ? "+" : "")}개", $"업무 메시지 {unreadCount}{(unreadCount == 100 ? "+" : "")} · 채팅 {chats}", goal, goal == "chat" ? room ?? rooms.FirstOrDefault(r => r.Unread > 0 && !MutedRooms.Contains(r.Id))?.Id : null);
+        var chatRoom = goal == "chat" ? room ?? rooms.FirstOrDefault(r => r.Unread > 0 && !MutedRooms.Contains(r.Id))?.Id : null;
+        var total = $"안 읽은 메시지 {unreadCount + chats}{(unreadCount == 100 ? "+" : "")}개";
+        // Who sent what comes first, so the teacher sees at a glance whether it can wait: the newest message's sender and
+        // title, or the chat room's name. Chat lines themselves stay off the screen, which may be on a classroom projector.
+        var heading = goal == "message" && latestUnread is { } newest
+            ? newest.SenderName + " · " + (Archive.Load(newest.Id)?.Message.Title is { Length: > 0 } title ? title : newest.Title is { Length: > 0 } listed ? listed : "새 메시지")
+            : goal == "chat" && rooms.FirstOrDefault(r => r.Id == chatRoom) is { } chat ? chat.Display + " · 새 채팅" : total;
+        heading = SchoolMessenger.Shared.MessageText.Excerpt(SchoolMessenger.Shared.MessageText.Tidy(heading), 70);
+        ShowToast(heading, heading == total ? $"업무 메시지 {unreadCount}{(unreadCount == 100 ? "+" : "")} · 채팅 {chats}" : $"{total} · 업무 {unreadCount}{(unreadCount == 100 ? "+" : "")} · 채팅 {chats}", goal, chatRoom);
     }
     internal bool Reading(string room) => SessionWindows.OfType<ChatWindow>().Any(w => w.IsActive && w.RoomId == room);
     public bool Live => hub?.State == HubConnectionState.Connected;
@@ -202,6 +217,8 @@ public partial class MainWindow
     public void RefreshChatWindows(bool lists = false)
     { foreach (var window in SessionWindows.OfType<ChatWindow>().Where(w => !lists || !w.Single).ToArray()) _ = window.Refresh(); }
     void OpenSurvey(string[]? ids = null) { if (Api is not null && Feature("survey")) new SurveyWindow(this, people, ids).Show(); }
+    // From a message sent with a survey: that survey, in 보낸 설문 for the one who made it.
+    internal void OpenSurveyAt(string id, bool mine) { if (Api is null || !Feature("survey")) return; var survey = new SurveyWindow(this, people); survey.Select(id, mine); survey.Show(); }
     Task RequestRemote(string person, bool shareMine)
     { remote ??= new RemoteClient(this); return remote.Request(person, shareMine); }
     // Esc closes an empty window, asks before losing what was typed, and leaves the roster and an open drop-down's window alone.
@@ -299,6 +316,9 @@ public partial class MainWindow
         DoNotDisturb.IsChecked = false; var soundOff = Quiet.IsChecked; Quiet.IsChecked = true; ShowToast("안 읽은 메시지 3개", "업무 메시지 2 · 채팅 1", "chat");
         if (toast is null) throw new InvalidOperationException("우측 하단 알림 표시 실패");
         await Task.Delay(100); SavePreview(toast, Path.Combine(directory, "toast-preview.png")); toast.Close();
+        // 반려 asks for an optional reason in the same step.
+        var turnDown = TimetableWindow.RejectionDialog(this, "가상교사", out var reasonBox); turnDown.Show(); reasonBox.Text = "그날 학년 행사가 있습니다"; turnDown.UpdateLayout();
+        await Task.Delay(100); SavePreview(turnDown, Path.Combine(directory, "swap-reject-preview.png")); turnDown.Close();
         DoNotDisturb.IsChecked = wasQuiet; Quiet.IsChecked = soundOff;
         MutedRooms.Add(verifiedRoom); SavePreferences();
         if (JsonSerializer.Deserialize<Preferences>(File.ReadAllText(Path.Combine(LocalDirectory, "preferences.json")))!.MutedRooms?.Contains(verifiedRoom) != true) throw new InvalidOperationException("방 알림 끄기 저장 실패");
@@ -308,8 +328,27 @@ public partial class MainWindow
         survey.TitleBox.Text = "교무회의 시간 조사"; survey.DescriptionBox.Text = "회의 시간을 선택해 주세요.";
         survey.QuestionsPanel.Children.Clear(); survey.ResetQuestionsForVerification();
         survey.AddQuestion("가능한 회의 시간", "choice", ["15시", "16시"]); survey.AddQuestion("추가 의견", "text");
+        // Choices are a box each (the first question's are checked; the 주관식 one keeps hidden ones): Enter in one starts the next below it, ✕ stays off while only two are left, empty boxes are left out.
+        survey.UpdateLayout();
+        TextBox[] Choices() => Descendants<TextBox>(survey.QuestionsPanel.Children[0]).Where(box => System.Windows.Automation.AutomationProperties.GetName(box).StartsWith("선택지 ")).ToArray();
+        if (Choices().Length != 2 || Descendants<Button>(survey.QuestionsPanel.Children[0]).Any(b => System.Windows.Automation.AutomationProperties.GetName(b).EndsWith("지우기") && b.IsEnabled)) throw new InvalidOperationException("선택지 칸 시작 상태 오류");
+        var last = Choices()[1]; last.Focus();
+        last.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(last), 0, Key.Enter) { RoutedEvent = Keyboard.PreviewKeyDownEvent }); survey.UpdateLayout();
+        if (Choices().Length != 3 || !Choices()[2].IsKeyboardFocused) throw new InvalidOperationException("Enter로 다음 선택지 추가 실패");
         await survey.CreateSurvey();
         var created = (await Api.Get<SurveyItem[]>("api/surveys")).First(s => s.Title == "교무회의 시간 조사");
+        if ((await Api.Get<SurveyDetail>($"api/surveys/{created.Id}")).Questions[0].Options.Length != 2) throw new InvalidOperationException("빈 선택지가 설문에 들어감");
+        // Sent with a message to the same people; the message's button opens that survey (its results, for the one who made it).
+        var announcement = SurveyWindow.Announcement("교무회의 시간 조사");
+        var announced = (await Api.Get<MessageItem[]>("api/messages?box=received")).FirstOrDefault(m => m.Title == announcement || Archive.Load(m.Id)?.Message.Title == announcement) ?? throw new InvalidOperationException("설문 알림 메시지가 가지 않음");
+        if (!survey.Feedback.Text.Contains("알림 메시지")) throw new InvalidOperationException("설문 알림 안내 문구 오류");
+        var letter = new MailboxWindow(this); letter.Show(); await letter.ShowMessage(announced.Id);
+        if (letter.SurveyLinkButton.Visibility != Visibility.Visible || letter.SurveyLinkButton.Content as string != "설문 결과 보기") throw new InvalidOperationException("메시지의 설문 버튼 실패");
+        await Task.Delay(50); SavePreview(letter, Path.Combine(directory, "survey-message-preview.png")); letter.Close();
+        // People ticked in the 조직도 are who a right-clicked 설문 보내기 goes to.
+        var ticked = people.First(); selectedPeople.Add(ticked.Id);
+        if (!PersonMenu(ticked).Items.OfType<MenuItem>().Any(item => item.Header as string == "설문 보내기 · 선택 1명")) throw new InvalidOperationException("체크한 사람 설문 메뉴 실패");
+        selectedPeople.Remove(ticked.Id);
         await survey.ShowSurvey(created.Id); await survey.SubmitAnswers(["15시", "회의 자료를 미리 공유해 주세요."]);
         var result = await Api.Get<SurveyResults>($"api/surveys/{created.Id}/results");
         if (result.Responses.Length != 1 || result.Responses[0].Answers[0] != "15시") throw new InvalidOperationException("설문 UI 응답 실패");
@@ -425,5 +464,15 @@ public partial class MainWindow
         sender.Dispose(); var ended = false;
         try { await receiver.Receive(false, (_, _) => Task.CompletedTask, deadline.Token); } catch (IOException) { ended = true; }
         if (!ended) throw new InvalidOperationException("직접 연결 단절 감지 실패");
+    }
+    // Every element of type T under a panel, for the checks above.
+    static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T found) yield return found;
+            foreach (var deeper in Descendants<T>(child)) yield return deeper;
+        }
     }
 }

@@ -92,6 +92,13 @@ public sealed partial class LocalServerWindow
         var search=ViewControls<TextBox>(administrationView).Single(t=>System.Windows.Automation.AutomationProperties.GetName(t)=="교직원 검색");search.Text="존재하지않는가상교사";UpdateLayout();check(HasText("일치하는 교직원이 없습니다.")&&!ViewControls<Button>(administrationView).Any(b=>System.Windows.Automation.AutomationProperties.GetName(b).EndsWith(" 계정 설정",StringComparison.Ordinal)),"member search filters the actual loaded directory and reports an empty result");
         await Click(ViewControls<Button>(administrationView).Single(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="교직원 등록 · 승인"));await Wait(()=>HasText("새 교직원 등록")&&HasText("대기 중인 가입 신청이 없습니다."),"교직원 등록 · 승인 화면이 열리지 않았습니다.");
         check(!ViewControls<Button>(administrationView).Any(b=>b.Content?.ToString()=="특별실 목록"),"the registration page leaves navigation to the rail instead of repeating shortcut buttons");capture("administrator-registration.png",this);
+        // Registering makes a first password for this teacher alone, shown once with copy buttons; the shared 12345678 is gone.
+        var newcomer="newcomer"+Guid.NewGuid().ToString("N")[..8];Input("이름").Text=newcomer;Input("부서").Text="가상 교무부";await Click(Action("교직원 등록"));
+        await Wait(()=>Application.Current.Windows.OfType<InitialPasswordWindow>().Any(w=>w.IsVisible),"초기 비밀번호 창이 뜨지 않았습니다.");
+        var slip=Application.Current.Windows.OfType<InitialPasswordWindow>().Single(w=>w.IsVisible);
+        var issued=System.Text.RegularExpressions.Regex.Match(slip.Note,"초기 비밀번호: (\\S+)").Groups[1].Value;
+        using(var first=new Api(source.Address.AbsoluteUri)){await first.Login(newcomer,issued);check(issued.Length==9&&issued!="12345678"&&slip.Note.Contains("로그인 이름: "+newcomer,StringComparison.Ordinal)&&first.Session?.User?.ActivationRequired==true,"a newly registered teacher gets a first password of their own that signs in to the first setup, with a note ready to copy");}
+        capture("initial-password.png",slip);slip.Close();
         // A stopped account offers 계정 삭제; deleting it takes it off the list.
         var stoppedLogin="stopped"+Guid.NewGuid().ToString("N")[..8];var stopped=await source.Send<JsonElement>(HttpMethod.Post,"api/admin/users",new{username=stoppedLogin,name="중지된 가상교사",department="가상 교무부",password,isAdmin=false,canBroadcast=false});
         var stoppedId=stopped.GetProperty("id").GetString()!;await source.Send<JsonElement>(HttpMethod.Patch,"api/admin/users/"+stoppedId,new{name="중지된 가상교사",department="가상 교무부",position="",password="",isAdmin=false,canBroadcast=false,active=false});

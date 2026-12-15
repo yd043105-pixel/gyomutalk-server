@@ -110,6 +110,12 @@ public partial class MainWindow
         if (!brief.Brief.SequenceEqual(["첫째 줄", "둘째 줄", "셋째 줄"])) throw new InvalidOperationException("업데이트 짧은 안내는 세 줄까지여야 합니다.");
         if (DesktopUpdater.UpdateOffer.Parse(Feed("0.0.9", "")) is not { Sections.Count: 0 }) throw new InvalidOperationException("변경 내용 없는 피드 처리 오류");
         if (DesktopUpdater.UpdateOffer.Parse("<rss><channel/></rss>") is not null) throw new InvalidOperationException("빈 피드에서 새 버전을 찾았습니다.");
+        // A failed check says why: no answer, GitHub busy, a blocked address (named), or a list it could not read.
+        var blocked = DesktopUpdater.CheckFailed(new System.Net.Http.HttpRequestException("No such host is known. (release-assets.githubusercontent.com:443)"));
+        if (!blocked.Contains("학교 인터넷 차단") || !blocked.Contains("release-assets.githubusercontent.com:443")) throw new InvalidOperationException("막힌 주소 안내 오류");
+        if (!DesktopUpdater.CheckFailed(new TaskCanceledException()).Contains("20초")) throw new InvalidOperationException("응답 없음 안내 오류");
+        if (!DesktopUpdater.CheckFailed(new System.Net.Http.HttpRequestException("busy", null, System.Net.HttpStatusCode.ServiceUnavailable)).Contains("GitHub 응답 503")) throw new InvalidOperationException("GitHub 오류 안내 오류");
+        if (!DesktopUpdater.CheckFailed(new System.Xml.XmlException("bad")).Contains("읽지 못했습니다")) throw new InvalidOperationException("목록 읽기 실패 안내 오류");
         var choice = DesktopUpdater.ShowOffer(this, offer, "0.0.9", "교무톡", dialog => Dispatcher.BeginInvoke(new Action(() =>
         {
             SavePreview(dialog, "artifacts/update-offer-preview.png");

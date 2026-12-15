@@ -154,6 +154,7 @@ public sealed partial class TimetableWindow
             { var held = Text($"승인할 수 없음 · {hold} 반려하거나 신청을 취소한 뒤 다시 신청하세요.", 12); held.SetResourceReference(TextBlock.ForegroundProperty, "Danger"); panel.Children.Add(held); }
             if (swap.ReviewedAt is { } reviewed)
                 panel.Children.Add(Text($"{swap.ReviewerName} · {DateTimeOffset.FromUnixTimeMilliseconds(reviewed).ToOffset(SchoolDay.KoreaOffset):yyyy-MM-dd HH:mm}", 12));
+            if (swap.ReviewNote is { Length: > 0 } turnedDown) panel.Children.Add(Text("반려 사유 · " + turnedDown, 12));
             if (swap.Status is "pending" or "review")
             {
                 if (swap.Owner == ScheduleUser) Decision("신청 취소", "cancelled");
@@ -165,8 +166,10 @@ public sealed partial class TimetableWindow
                 button.SetResourceReference(StyleProperty, "DangerButton");
                 button.Click += async (_, _) => await Run(async () =>
                 {
-                    if (Notice.Show(this, $"{label}할까요?", "교체 신청", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-                    await api.Send<TimetableSwap>(HttpMethod.Post, $"api/timetable/swaps/{swap.Id}/decision", new TimetableSwapDecision(status));
+                    string? note = null;
+                    if (status == "rejected") { note = AskRejection(swap.OwnerName); if (note is null) return; }
+                    else if (Notice.Show(this, $"{label}할까요?", "교체 신청", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                    await api.Send<TimetableSwap>(HttpMethod.Post, $"api/timetable/swaps/{swap.Id}/decision", new TimetableSwapDecision(status, note));
                     await SwapQueue();
                 });
                 decisions.Children.Add(button);
@@ -240,4 +243,24 @@ public sealed partial class TimetableWindow
     }
 
     static DateTime TimetableDate(string date) => DateTime.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+    // 반려 asks for a reason in the same step: optional, shown to the requester in their notice and request list.
+    string? AskRejection(string who)
+    {
+        var dialog = RejectionDialog(this, who, out var box);
+        return dialog.ShowDialog() == true ? box.Text.Trim() : null;
+    }
+    internal static Window RejectionDialog(Window owner, string who, out TextBox box)
+    {
+        var dialog = new Window { Owner = owner, Title = "교체 신청 반려", Width = 440, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var stack = new StackPanel { Margin = new Thickness(24) }; AdminUi.Page(dialog, stack);
+        stack.Children.Add(AdminUi.Heading(who + " 선생님의 신청을 반려할까요?", 16));
+        var hint = AdminUi.Label("반려 사유 · 선택 · 적으면 신청한 선생님께 알림과 신청 목록으로 보입니다.", "Muted", 12); hint.Margin = new Thickness(0, 14, 0, 6); stack.Children.Add(hint);
+        var reason = new TextBox { MaxLength = 300 }; System.Windows.Automation.AutomationProperties.SetName(reason, "반려 사유"); stack.Children.Add(reason); box = reason;
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
+        var cancel = new Button { Content = "취소", IsCancel = true, Margin = new Thickness(0, 0, 8, 0) };
+        var reject = new Button { Content = "반려", IsDefault = true }; reject.SetResourceReference(StyleProperty, "DangerButton");
+        reject.Click += (_, _) => dialog.DialogResult = true; buttons.Children.Add(cancel); buttons.Children.Add(reject); stack.Children.Add(buttons);
+        dialog.Loaded += (_, _) => reason.Focus();
+        return dialog;
+    }
 }

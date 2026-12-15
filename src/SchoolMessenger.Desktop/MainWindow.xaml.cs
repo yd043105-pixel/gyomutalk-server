@@ -60,7 +60,7 @@ public partial class MainWindow : Window
         {
             var file = Path.Combine(LocalDirectory, "preferences.json");
             if (File.Exists(file) && JsonSerializer.Deserialize<Preferences>(File.ReadAllText(file)) is { } preferences)
-            { MutedRooms.UnionWith(preferences.MutedRooms ?? []); schoolPick.Set(preferences.SchoolName, preferences.SchoolAddress); ServerAddress.Text = connectedAddress = preferences.ServerAddress; UsernameBox.Text = preferences.Username; Quiet.IsChecked = preferences.Quiet; DoNotDisturb.IsChecked = preferences.DoNotDisturb; RememberLogin.IsChecked = preferences.AutoLogin; Favorites = preferences.Favorites.ToHashSet(); Appearance.Apply(preferences.ThemeId, preferences.Glass); SetAutomaticAway(preferences.IdleMinutes); CompactRoster = preferences.Layout >= 1 ? preferences.CompactRoster : true; PinnedRooms.Clear(); PinnedRooms.AddRange((preferences.PinnedRooms ?? []).Distinct()); MailboxListWidth = Math.Clamp(preferences.MailboxListWidth, 250, 900); ChatOpacity = Math.Clamp(preferences.ChatOpacity, ChatWindow.LeastOpacity, 1); ChatTopmost = preferences.ChatTopmost; }
+            { MutedRooms.UnionWith(preferences.MutedRooms ?? []); schoolPick.Set(preferences.SchoolName, preferences.SchoolAddress); ServerAddress.Text = connectedAddress = preferences.ServerAddress; UsernameBox.Text = preferences.Username; Quiet.IsChecked = preferences.Quiet; DoNotDisturb.IsChecked = preferences.DoNotDisturb; ReadNotices.IsChecked = preferences.ReadNotices; RememberLogin.IsChecked = preferences.AutoLogin; Favorites = preferences.Favorites.ToHashSet(); Appearance.Apply(preferences.ThemeId, preferences.Glass); SetAutomaticAway(preferences.IdleMinutes); CompactRoster = preferences.Layout >= 1 ? preferences.CompactRoster : true; PinnedRooms.Clear(); PinnedRooms.AddRange((preferences.PinnedRooms ?? []).Distinct()); MailboxListWidth = Math.Clamp(preferences.MailboxListWidth, 250, 900); ChatOpacity = Math.Clamp(preferences.ChatOpacity, ChatWindow.LeastOpacity, 1); ChatTopmost = preferences.ChatTopmost; }
         }
         catch (Exception error) when (error is IOException or JsonException) { LoginMessage("설정을 읽지 못했습니다. 서버 주소를 확인하세요."); }
         loginOptionsReady = true;
@@ -114,7 +114,8 @@ public partial class MainWindow : Window
         }
         RememberLogin.IsChecked = true; SavePreferences();
     }
-    public void SavePreferences() => File.WriteAllText(Path.Combine(LocalDirectory, "preferences.json"), JsonSerializer.Serialize(new Preferences(ServerAddress.Text, UsernameBox.Text, Quiet.IsChecked, Favorites.ToArray(), DoNotDisturb.IsChecked, RememberLogin.IsChecked == true, Appearance.Selected, Appearance.Glass,AutomaticAwayMinutes,schoolPick.Selected?.Name ?? SchoolSearch.Text.Trim(),schoolPick.Selected?.Address ?? "",MutedRooms.ToArray(),CompactRoster,PinnedRooms.ToArray(),1,MailboxListWidth,ChatOpacity,ChatTopmost)));
+    public void SavePreferences() => File.WriteAllText(Path.Combine(LocalDirectory, "preferences.json"), JsonSerializer.Serialize(new Preferences(ServerAddress.Text, UsernameBox.Text, Quiet.IsChecked, Favorites.ToArray(), DoNotDisturb.IsChecked, RememberLogin.IsChecked == true, Appearance.Selected, Appearance.Glass,AutomaticAwayMinutes,schoolPick.Selected?.Name ?? SchoolSearch.Text.Trim(),schoolPick.Selected?.Address ?? "",MutedRooms.ToArray(),CompactRoster,PinnedRooms.ToArray(),1,MailboxListWidth,ChatOpacity,ChatTopmost,ReadNotices.IsChecked)));
+    void NoticeOptionChanged(object sender, RoutedEventArgs e) => SavePreferences();
     // Kept on this PC: the mailbox list width, and how see-through and whether always on top the chat room windows are.
     public double MailboxListWidth { get; set; } = 330;
     public double ChatOpacity { get; set; } = 1;
@@ -186,14 +187,26 @@ public partial class MainWindow : Window
         await RequireServerAddress();
         if (hub is not null) await hub.DisposeAsync(); Api?.Dispose(); Api = new Api(ServerAddress.Text); await CheckChosenSchool();
         await Api.Login(UsernameBox.Text.Trim(), PasswordBox.Password, RememberLogin.IsChecked == true); PasswordBox.Clear(); UsernameBox.Text=Api.Session!.User!.Username; SavePreferences();
-        if(Api.Session!.User!.ActivationRequired){savedLogin.Clear();new StaffActivationWindow(Api){Owner=this}.ShowDialog();await Api.RefreshSession();throw new InvalidOperationException("첫 설정을 마쳤으면 방금 정한 비밀번호로 다시 로그인하세요.");}
-        if(Api.Session.User.PasswordChangeRequired){savedLogin.Clear();ShowPasswordChange(true);throw new InvalidOperationException("개인 비밀번호로 변경한 뒤 다시 로그인하세요.");}
+        if(Api.Session!.User!.ActivationRequired)
+        {
+            // The server ends the first session once the personal password is set; signing in again with it here
+            // takes the teacher straight in.
+            savedLogin.Clear();var first=new StaffActivationWindow(Api){Owner=this};var finished=first.ShowDialog()==true;var chosen=first.ChosenPassword;first.ChosenPassword=null;
+            if(!finished||chosen is null){await Api.RefreshSession();throw new InvalidOperationException("첫 설정을 마쳐야 교무톡을 쓸 수 있습니다. 다시 로그인해 개인 비밀번호를 정하세요.");}
+            await Api.Login(UsernameBox.Text.Trim(),chosen,RememberLogin.IsChecked==true);
+        }
+        if(Api.Session!.User!.PasswordChangeRequired){savedLogin.Clear();ShowPasswordChange(true);throw new InvalidOperationException("개인 비밀번호로 변경한 뒤 다시 로그인하세요.");}
         if (RememberLogin.IsChecked == true) savedLogin.Save(Api); else savedLogin.Clear();
         await EnterWorkspace();
     }
     async Task EnterWorkspace()
     {
-        if(Api?.Session?.User?.ActivationRequired==true){savedLogin.Clear();new StaffActivationWindow(Api){Owner=this}.ShowDialog();throw new InvalidOperationException("첫 설정을 마쳤으면 방금 정한 비밀번호로 다시 로그인하세요.");}
+        if(Api?.Session?.User is{ActivationRequired:true} starting)
+        {
+            savedLogin.Clear();var first=new StaffActivationWindow(Api){Owner=this};var finished=first.ShowDialog()==true;var chosen=first.ChosenPassword;first.ChosenPassword=null;
+            if(!finished||chosen is null)throw new InvalidOperationException("첫 설정을 마쳐야 교무톡을 쓸 수 있습니다. 다시 로그인해 개인 비밀번호를 정하세요.");
+            await Api.Login(starting.Username,chosen,RememberLogin.IsChecked==true);if(RememberLogin.IsChecked==true)savedLogin.Save(Api);
+        }
         if(Api?.Session?.User?.PasswordChangeRequired==true){savedLogin.Clear();ShowPasswordChange(true);throw new InvalidOperationException("개인 비밀번호로 변경한 뒤 다시 로그인하세요.");}
         var user = Api!.Session!.User!; IdentityLabel.Text = user.Name + " 선생님"; IdentityDepartment.Text = string.Join(" · ",new[]{user.Department,user.Position}.Where(s=>s.Length>0)); archive=null; ShowOwnPresence(false,false);
         try{schoolName=(await Api.Get<JsonElement>("server-info")).GetProperty("schoolName").GetString() is {Length:>0} name?name:"학교";}catch(Exception error)when(error is HttpRequestException or InvalidOperationException or KeyNotFoundException){schoolName="학교";}Title=schoolName+" · 교무톡";
@@ -237,6 +250,8 @@ public partial class MainWindow : Window
         hub.On<string>("MessageRecalled", async id => await Dispatcher.InvokeAsync(() => Run(async()=>{Archive.Remove(id);await RefreshMessages();})).Task.Unwrap());
         // Deleted on this or another of the teacher's PCs: this PC's copy goes too.
         hub.On<string>("MessageDeleted", async id => await Dispatcher.InvokeAsync(() => Run(async()=>{Archive.Remove(id);await RefreshMessages();})).Task.Unwrap());
+        // A swap request of this teacher's was turned down; servers before 0.2.1 never send it.
+        hub.On<string>("SwapDecided", async _ => await Dispatcher.InvokeAsync(() => Run(() => NotifyRejections(true))).Task.Unwrap());
         hub.On<string>("MessageRead", async resource => await Dispatcher.InvokeAsync(() => Run(() => NotifyRead(resource))).Task.Unwrap());
         // A notice to everyone is read by many people within minutes, and people come and go all day: such changes are
         // gathered for a few seconds and shown at once, instead of reloading for each one.
@@ -310,6 +325,7 @@ public partial class MainWindow : Window
             if (arrived) await NotifyUnread("message", null);
             await NotifyTimetable();
             await RemindSwaps();
+            await NotifyRejections();
             await RefreshWindows();
             ConnectionLabel.Text = hub?.State == HubConnectionState.Connected ? "학교 서버 연결됨" : "학교 서버 연결됨 · 수신 확인 30초";
         }
@@ -327,7 +343,8 @@ public partial class MainWindow : Window
     {
         if (Api is null) return;
         var unread = await Api.Get<MessageItem[]>("api/messages?box=unread");
-        unreadCount = unread.Count(m => m.Title.Length > 0 || Archive.Has(m.Id)); UpdateRosterHint();
+        var shown = unread.Where(m => m.Title.Length > 0 || Archive.Has(m.Id)).ToArray();
+        unreadCount = shown.Length; latestUnread = shown.MaxBy(m => m.CreatedAt); UpdateRosterHint();
         var count=$"{unreadCount}{(unreadCount==100?"+":"")}";UnreadCount.Text=count;
         UnreadShortcut.ToolTip=$"안 읽은 메시지 {count}개";ShowBadges();
     }
@@ -565,7 +582,14 @@ public partial class MainWindow : Window
         Heading(); menu.Opened += (_, _) => Heading();
         Add("파일 보내기", async (_, _) => await WriteMessage(person.Id, filesOnly: true));
         if (Feature("chat")) Add("채팅하기", (_, _) => OpenChat([person.Id]));
-        if (Feature("survey")) Add("설문 보내기", (_, _) => OpenSurvey([person.Id]));
+        // With people ticked in the 조직도, the survey goes to them (as 메시지 보내기 does); otherwise to this person.
+        if (Feature("survey"))
+        {
+            Add("설문 보내기", (_, _) => OpenSurvey(selectedPeople.Count == 0 ? [person.Id] : selectedPeople.ToArray()));
+            var survey = (MenuItem)menu.Items[^1];
+            void SurveyHeading() => survey.Header = selectedPeople.Count == 0 ? "설문 보내기" : $"설문 보내기 · 선택 {selectedPeople.Count}명";
+            SurveyHeading(); menu.Opened += (_, _) => SurveyHeading();
+        }
         if (Feature("remote") && person.Online && person.Id != Api?.Session?.User?.Id)
         {
             Add("원격 지원하기", async (_, _) => await Run(() => RequestRemote(person.Id, false)));
@@ -645,7 +669,7 @@ public partial class MainWindow : Window
         var old = new System.Windows.Controls.PasswordBox { Margin = new Thickness(0, 5, 0, 14) };
         var next = new System.Windows.Controls.PasswordBox { Margin = new Thickness(0, 5, 0, 14) };
         var panel = new StackPanel { Margin = new Thickness(24) };
-        if(required)panel.Children.Add(new TextBlock{Text="초기 비밀번호 12345678을 개인 비밀번호로 변경해야 업무 자료를 열 수 있습니다.",TextWrapping=TextWrapping.Wrap});
+        if(required)panel.Children.Add(new TextBlock{Text="관리자에게 받은 초기 비밀번호를 개인 비밀번호로 바꿔야 업무 자료를 열 수 있습니다.",TextWrapping=TextWrapping.Wrap});
         panel.Children.Add(new TextBlock { Text = "현재 비밀번호" }); panel.Children.Add(old);
         panel.Children.Add(new TextBlock { Text = "새 비밀번호 · 8~128자" }); panel.Children.Add(next);
         var confirm=new System.Windows.Controls.PasswordBox{Margin=new Thickness(0,5,0,14)};panel.Children.Add(new TextBlock{Text="새 비밀번호 확인"});panel.Children.Add(confirm);
@@ -944,7 +968,7 @@ public partial class MainWindow : Window
         catch (Exception error) { Directory.CreateDirectory("artifacts"); File.WriteAllText("artifacts/ui-error.txt", error.ToString()); exiting = true; System.Windows.Application.Current.Shutdown(1); }
     }
 }
-record Preferences(string ServerAddress, string Username, bool Quiet, string[] Favorites, bool DoNotDisturb = false, bool AutoLogin = false, string ThemeId = "blue", bool Glass = true,int IdleMinutes=5,string SchoolName="",string SchoolAddress="",string[]? MutedRooms=null,bool CompactRoster=true,string[]? PinnedRooms=null,int Layout=0,double MailboxListWidth=330,double ChatOpacity=1,bool ChatTopmost=false);
+record Preferences(string ServerAddress, string Username, bool Quiet, string[] Favorites, bool DoNotDisturb = false, bool AutoLogin = false, string ThemeId = "blue", bool Glass = true,int IdleMinutes=5,string SchoolName="",string SchoolAddress="",string[]? MutedRooms=null,bool CompactRoster=true,string[]? PinnedRooms=null,int Layout=0,double MailboxListWidth=330,double ChatOpacity=1,bool ChatTopmost=false,bool ReadNotices=true);
 // A person's right-click menu in the 조직도, made when it is first opened: built for every row at every redraw, the
 // menus cost more than the rows themselves.
 sealed class PersonRowMenu(Action<ContextMenu> build) : ContextMenu

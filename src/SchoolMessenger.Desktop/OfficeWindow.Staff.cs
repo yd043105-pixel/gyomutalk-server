@@ -153,7 +153,7 @@ public sealed partial class OfficeWindow
             var timetable=Switch("시간표 담당",s.Admin?"관리자는 기본으로 시간표를 올릴 수 있습니다.":"나이스에서 받은 시간표를 올려 선생님들의 시간표에 반영합니다.",s.Timetable||s.Admin);timetable.IsEnabled=!s.Admin;
             var courses=Switch("교육과정 담당","학생 명단을 올리고 수강신청 링크를 보내며 학생별 선택 결과를 봅니다. 관리자라도 이 권한이 없으면 결과를 볼 수 없습니다.",s.Courses);
             var actions=new DockPanel{Margin=new Thickness(0,18,0,0)};
-            var reset=new Button{Content="계정 초기화",ToolTip="초기 비밀번호 12345678로 되돌립니다. 다시 로그인하면 개인 비밀번호를 새로 정합니다."};reset.SetResourceReference(StyleProperty,"DangerButton");actions.Children.Add(reset);
+            var reset=new Button{Content="계정 초기화",ToolTip="이 교사만 쓰는 새 초기 비밀번호를 만듭니다. 다시 로그인하면 개인 비밀번호를 새로 정합니다."};reset.SetResourceReference(StyleProperty,"DangerButton");actions.Children.Add(reset);
             var save=new Button{Content="변경 저장",Margin=new Thickness(8,0,0,0)};save.SetResourceReference(StyleProperty,"PrimaryButton");DockPanel.SetDock(save,Dock.Right);
             var toggleActive=new Button{Content=s.Active?"사용 중지":"다시 사용",Margin=new Thickness(8,0,0,0)};DockPanel.SetDock(toggleActive,Dock.Right);
             actions.Children.Add(save);actions.Children.Add(toggleActive);
@@ -185,11 +185,12 @@ public sealed partial class OfficeWindow
             });
             reset.Click+=async(_,_)=>await Run(async()=>
             {
-                if(Notice.Show(InteractionOwner,s.Name+" 님의 계정을 초기화할까요?\n\n로그인 이름 "+s.Username+"와 초기 비밀번호 12345678로 바뀌고, 모든 기기에서 로그아웃됩니다. 다시 로그인하면 개인 비밀번호를 새로 정합니다."+(s.Active?"":"\n\n지금 사용 중지 상태인 계정이며, 초기화하면 다시 사용할 수 있게 됩니다."),"교직원 계정 초기화",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
-                await api.Send<JsonElement>(HttpMethod.Post,"api/admin/staff/"+s.Id+"/reset",new StaffAccountRequest(s.Username,s.Name,s.Department,null,"12345678",UseSharedPassword:true));
+                if(Notice.Show(InteractionOwner,s.Name+" 님의 계정을 초기화할까요?\n\n이 교사만 쓰는 새 초기 비밀번호를 만들고, 모든 기기에서 로그아웃됩니다. 로그인 이름("+s.Username+")은 바뀌지 않습니다. 다시 로그인하면 개인 비밀번호를 새로 정합니다."+(s.Active?"":"\n\n지금 사용 중지 상태인 계정이며, 초기화하면 다시 사용할 수 있게 됩니다."),"교직원 계정 초기화",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+                var fresh=InitialPasswordWindow.NewPassword();
+                await api.Send<JsonElement>(HttpMethod.Post,"api/admin/staff/"+s.Id+"/reset",new StaffAccountRequest(s.Username,s.Name,s.Department,null,fresh));
                 // New sign-in details are for handing to this person, so a stopped account comes back with them.
                 if(!s.Active)await api.Send<JsonElement>(HttpMethod.Patch,"api/admin/users/"+s.Id,new{name=s.Name,department=s.Department,position=s.Position,password="",isAdmin=s.Admin,canBroadcast=s.Broadcast,active=true});
-                Notice.Show(InteractionOwner,s.Name+" 님께 알려 주세요.\n\n로그인 이름: "+s.Username+"\n초기 비밀번호: 12345678\n\n30일 안에 로그인해 개인 비밀번호로 바꿔야 합니다.","계정 초기화");await StaffList();
+                new InitialPasswordWindow(s.Name,s.Username,fresh,"계정을 초기화했습니다"){Owner=InteractionOwner}.Show();await StaffList();
             });
         }
         if(staff.All(s=>s.Id!=selectedStaff))selectedStaff=staff.FirstOrDefault()?.Id;
@@ -245,7 +246,7 @@ public sealed partial class OfficeWindow
         var recovery=new StackPanel();body.Children.Add(recovery);await RecoveryReview.Add(recovery,api,InteractionOwner,Administration);
         var content=new Grid();content.ColumnDefinitions.Add(new ColumnDefinition());content.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(16)});content.ColumnDefinitions.Add(new ColumnDefinition());content.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});content.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});body.Children.Add(content);
         // New account form.
-        var form=new StackPanel();form.Children.Add(AdminUi.Heading("새 교직원 등록"));var note=AdminUi.Label("등록한 교직원은 본인 이름과 초기 비밀번호 12345678로 처음 로그인하고, 바로 개인 비밀번호로 바꿉니다. 30일 안에 로그인하지 않으면 계정 초기화가 필요합니다.","Muted",13);note.Margin=new Thickness(0,4,0,16);form.Children.Add(note);
+        var form=new StackPanel();form.Children.Add(AdminUi.Heading("새 교직원 등록"));var note=AdminUi.Label("등록하면 이 교사만 쓰는 초기 비밀번호가 만들어집니다. 안내문을 복사해 전해 주세요. 처음 로그인할 때 개인 비밀번호로 바꾸며, 30일 안에 로그인하지 않으면 계정 초기화가 필요합니다.","Muted",13);note.Margin=new Thickness(0,4,0,16);form.Children.Add(note);
         var fields=new Grid();fields.ColumnDefinitions.Add(new ColumnDefinition());fields.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(12)});fields.ColumnDefinitions.Add(new ColumnDefinition());form.Children.Add(fields);
         TextBox Input(string label,int index,int maxLength,string? hint=null)
         {
@@ -258,8 +259,10 @@ public sealed partial class OfficeWindow
         var register=new Button{Content="교직원 등록",HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,4,0,0)};register.SetResourceReference(StyleProperty,"PrimaryButton");form.Children.Add(register);
         register.Click+=async(_,_)=>await Run(async()=>
         {
-            await api.Send<JsonElement>(HttpMethod.Post,"api/admin/staff",new StaffAccountRequest(login.Text.Trim(),name.Text,department.Text,ip.Text,"12345678",position.Text,true,homeroom.Text.Trim()));
-            var added=name.Text.Trim();var loginName=login.Text.Trim();await Administration();error.Text=added+" 님을 등록했습니다. 로그인 이름 "+loginName+", 초기 비밀번호 12345678을 알려 주세요.";
+            var fresh=InitialPasswordWindow.NewPassword();
+            await api.Send<JsonElement>(HttpMethod.Post,"api/admin/staff",new StaffAccountRequest(login.Text.Trim(),name.Text,department.Text,ip.Text,fresh,position.Text,false,homeroom.Text.Trim()));
+            var added=name.Text.Trim();var loginName=login.Text.Trim();await Administration();error.Text=added+" 님을 등록했습니다. 초기 비밀번호 창에서 안내문을 복사해 전해 주세요.";
+            new InitialPasswordWindow(added,loginName,fresh,added+" 님을 등록했습니다"){Owner=InteractionOwner}.Show();
         });
         var formCard=AdminUi.Card(form);formCard.VerticalAlignment=VerticalAlignment.Top;content.Children.Add(formCard);
         // Sign-up requests waiting for approval.

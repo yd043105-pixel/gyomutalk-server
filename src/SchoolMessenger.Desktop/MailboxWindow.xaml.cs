@@ -165,6 +165,7 @@ public partial class MailboxWindow : Window
         RecallButton.IsEnabled=detail.Recipients.Any(r=>r.ReadAt is null);
         RecallButton.ToolTip="안 읽은 수신자가 한 명 이상 남아 있으면 회수할 수 있습니다.";
         SubmissionButton.Visibility = detail.SubmissionRequest && main.Feature("tasks") ? Visibility.Visible : Visibility.Collapsed;
+        await ShowSurveyLink(detail);
         var index = all.FindIndex(m => m.Id == id);
         if (index >= 0)
         {
@@ -290,6 +291,29 @@ public partial class MailboxWindow : Window
         if (detail is null) return; var (body, look) = Answered();
         await main.WriteMessage(detail.Message.SenderId, SchoolMessenger.Shared.MessageText.ReplyTitle(detail.Message.Title), body: body, forwardFormat: look);
     }
+    // A message sent along with a survey (titled "[설문] 제목") leads to that survey: the newest of the sender's surveys with
+    // that title that this teacher can see. Nothing is added to the message, so older programs just show the words.
+    SurveyItem? linkedSurvey; string? linkedMessage;
+    async Task ShowSurveyLink(Detail shown)
+    {
+        // A live refresh of the same message keeps the button where it is until the new answer comes; another message clears it.
+        if (linkedMessage != shown.Message.Id) { linkedSurvey = null; SurveyLinkButton.Visibility = Visibility.Collapsed; }
+        linkedMessage = shown.Message.Id;
+        if (Api is not { } api || !main.Feature("survey") || !shown.Message.Title.StartsWith(SurveyWindow.AnnouncementPrefix, StringComparison.Ordinal)) return;
+        try
+        {
+            var found = (await api.Get<SurveyItem[]>("api/surveys")).FirstOrDefault(s => s.OwnerId == shown.Message.SenderId && SurveyWindow.Announcement(s.Title) == shown.Message.Title);
+            if (detail?.Message.Id != shown.Message.Id) return;
+            if (found is null) { linkedSurvey = null; SurveyLinkButton.Visibility = Visibility.Collapsed; return; }
+            var mine = found.OwnerId == api.Session!.User!.Id;
+            linkedSurvey = found;
+            SurveyLinkButton.Content = mine ? "설문 결과 보기" : found.Closed ? "설문 보기 · 마감" : found.Answered ? "내 응답 보기" : "설문 응답하기";
+            SurveyLinkButton.Visibility = Visibility.Visible;
+        }
+        catch (Exception error) when (error is ApiRequestException or System.Net.Http.HttpRequestException or TaskCanceledException or JsonException) { }
+    }
+    void OpenLinkedSurvey(object sender, RoutedEventArgs e)
+    { if (linkedSurvey is { } survey && Api?.Session?.User is { } me) main.OpenSurveyAt(survey.Id, survey.OwnerId == me.Id); }
     // 전체 회신 goes to the sender and everyone it went to, this teacher left out; a long list is confirmed first.
     async void ReplyAll(object sender, RoutedEventArgs e)
     {

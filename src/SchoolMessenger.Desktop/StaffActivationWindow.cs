@@ -10,6 +10,8 @@ namespace SchoolMessenger.Desktop;
 // The first sign-in with the initial password: the person sets a password of their own before anything else opens.
 public sealed class StaffActivationWindow:Window
 {
+    // The password just set, so the sign-in goes on with it at once instead of asking for it again; taken and cleared by the caller.
+    internal string? ChosenPassword{get;set;}
     public StaffActivationWindow(Api api)
     {
         Title="교무톡 · 첫 설정";Width=420;SizeToContent=SizeToContent.Height;ResizeMode=ResizeMode.NoResize;WindowStartupLocation=WindowStartupLocation.CenterOwner;
@@ -33,7 +35,7 @@ public sealed class StaffActivationWindow:Window
                 if(password.Password!=confirm.Password)throw new InvalidOperationException("비밀번호 확인이 일치하지 않습니다.");
                 var agreement=await RegistrationWindow.OlderServerAgreement(api,this);
                 await api.Send<JsonElement>(HttpMethod.Post,"api/activate",new{newPassword=password.Password,agreement});
-                Notice.Show(this,"설정을 마쳤습니다. 방금 정한 비밀번호로 다시 로그인하세요.","첫 설정");DialogResult=true;
+                ChosenPassword=password.Password;DialogResult=true;
             }
             catch(Exception e){feedback.Text=Api.Explain(e);feedback.Visibility=Visibility.Visible;}finally{password.Clear();confirm.Clear();busy=false;save.IsEnabled=true;}
         };

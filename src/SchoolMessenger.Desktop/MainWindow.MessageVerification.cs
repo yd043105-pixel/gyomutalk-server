@@ -171,6 +171,20 @@ public partial class MainWindow
             LastReadNotice = null; await reader.Get<Detail>("api/messages/" + told.GetProperty("id").GetString());
             for (var i = 0; i < 100 && LastReadNotice is null; i++) await Task.Delay(100);
             Check(LastReadNotice == $"{readerAccount.Name} 님이 메시지를 읽었습니다|읽음 알림 확인", "읽음 알림이 오지 않음: " + LastReadNotice);
+            // 읽음 알림 받기 off in the settings menu: the next reader raises nothing, and the choice is kept on this PC.
+            ReadNotices.IsChecked = false; NoticeOptionChanged(ReadNotices, new RoutedEventArgs());
+            Check(JsonSerializer.Deserialize<Preferences>(File.ReadAllText(Path.Combine(LocalDirectory, "preferences.json")))!.ReadNotices == false, "읽음 알림 끄기가 저장되지 않음");
+            var quiet = await Api.Send<JsonElement>(HttpMethod.Post, "api/messages", new { clientId = Guid.NewGuid().ToString(), title = "읽음 알림 끈 뒤", body = "가상 읽음 알림 끔 검사", recipientIds = new[] { readerAccount.Id }, attachmentIds = Array.Empty<string>(), all = false });
+            LastReadNotice = null; await reader.Get<Detail>("api/messages/" + quiet.GetProperty("id").GetString()); await Task.Delay(2500);
+            Check(LastReadNotice is null, "읽음 알림을 껐는데 알림이 뜸: " + LastReadNotice);
+            ReadNotices.IsChecked = true; SavePreferences();
+            // A new message names its sender and title in the notice, so the teacher sees at once whether it can wait.
+            LastToast = null;
+            var arriving = await reader.Send<JsonElement>(HttpMethod.Post, "api/messages", new { clientId = Guid.NewGuid().ToString(), title = "알림 제목 확인", body = "가상 새 메시지 알림 검사", recipientIds = new[] { self }, attachmentIds = Array.Empty<string>(), all = false });
+            for (var i = 0; i < 100 && LastToast?.StartsWith(readerAccount.Name + " · ", StringComparison.Ordinal) != true; i++) await Task.Delay(100);
+            Check(LastToast?.StartsWith($"{readerAccount.Name} · 알림 제목 확인|안 읽은 메시지 ", StringComparison.Ordinal) == true, "새 메시지 알림에 보낸 사람·제목이 없음: " + LastToast);
+            if (toast is not null) { await Task.Delay(100); SavePreview(toast, Path.Combine(directory, "toast-message-preview.png")); toast.Close(); }
+            await Api.Get<Detail>("api/messages/" + arriving.GetProperty("id").GetString()); await UpdateUnread();
             // Clicking the notice opens that message in the sent box, with the list there too.
             var before = SessionWindows.OfType<MailboxWindow>().ToHashSet();
             await OpenReadMessage(told.GetProperty("id").GetString()!);

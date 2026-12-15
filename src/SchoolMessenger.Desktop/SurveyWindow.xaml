@@ -41,6 +41,7 @@
   <DockPanel x:Name="CreatePane" Visibility="Collapsed">
    <Border DockPanel.Dock="Bottom" Background="{DynamicResource Subtle}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="24,12"><DockPanel>
     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button Content="취소" Click="CancelCreate" Style="{StaticResource SubtleButton}" Margin="0,0,8,0"/><Button x:Name="CreateButton" Content="게시" Click="CreateClick" Style="{StaticResource PrimaryButton}"/></StackPanel>
+    <CheckBox x:Name="NotifyByMessage" DockPanel.Dock="Left" Content="메시지로도 알리기" IsChecked="True" VerticalAlignment="Center" Margin="0,0,16,0" ToolTip="설문 대상에게 제목·안내문·마감을 담은 메시지를 함께 보냅니다."/>
     <TextBlock x:Name="CreateFeedback" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" VerticalAlignment="Center"/>
    </DockPanel></Border>
    <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="24,20">

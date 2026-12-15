@@ -49,4 +49,31 @@ public partial class MainWindow
         // The reminder never gets in the way of the rest of the refresh.
         catch(Exception e)when(e is InvalidOperationException or HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException){}
     }
+    // A request of this teacher's that the timetable manager turned down: a notice with the reason, when one was given.
+    // Looked at once after signing in (for what happened while this PC was off) and whenever the server says one was decided.
+    string? rejectionsCheckedFor;
+    internal string? LastRejectionNotice { get; private set; }
+    string RejectionsSeenFile(string user)=>Path.Combine(LocalDirectory,"swap-rejections-seen-"+user+".txt");
+    async Task NotifyRejections(bool pushed=false)
+    {
+        var source=Api;if(source?.Session?.User?.Id is not{} me||TimetableButton.Visibility!=Visibility.Visible||!pushed&&rejectionsCheckedFor==me)return;
+        try
+        {
+            var swaps=await source.Get<TimetableSwap[]>("api/timetable/swaps");if(source!=Api)return;rejectionsCheckedFor=me;
+            var file=RejectionsSeenFile(me);HashSet<string> seen;
+            try{seen=File.Exists(file)?File.ReadAllLines(file).Where(l=>l.Length>0).ToHashSet():[];}catch(IOException){seen=[];}
+            // Three days back is enough: older ones are no news, and the file keeps only these.
+            var since=DateTimeOffset.UtcNow.AddDays(-3).ToUnixTimeMilliseconds();
+            var fresh=swaps.Where(s=>s.Owner==me&&s.Status=="rejected"&&s.Reviewer!=me&&s.ReviewedAt>since&&!seen.Contains(s.Id)).OrderBy(s=>s.ReviewedAt).ToArray();
+            if(fresh.Length==0)return;
+            seen.UnionWith(fresh.Select(s=>s.Id));
+            try{Directory.CreateDirectory(LocalDirectory);File.WriteAllLines(file,swaps.Where(s=>seen.Contains(s.Id)&&s.ReviewedAt>since).Select(s=>s.Id));}catch(IOException){}catch(UnauthorizedAccessException){}
+            var last=fresh[^1];
+            var where=last.Changes.Length>0?$"{last.Changes[0].Position.Date} {last.Changes[0].Before.ClassName} {last.Changes[0].Position.Period}교시 · ":"";
+            var heading=fresh.Length==1?"수업 교체 신청이 반려되었습니다":$"수업 교체 신청 {fresh.Length}건이 반려되었습니다";
+            var detail=where+(last.ReviewNote is{Length:>0} note?"사유: "+note:(last.ReviewerName??"시간표 담당")+" 선생님이 반려했습니다");
+            LastRejectionNotice=heading+"|"+detail;ShowToast(heading,detail,"swaps");
+        }
+        catch(Exception e)when(e is InvalidOperationException or HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException){}
+    }
 }

@@ -9,7 +9,7 @@ public partial class SurveyWindow : Window, IUnsaved
 {
     readonly MainWindow main;
     readonly Person[] people;
-    readonly List<(TextBox Text, ComboBox Kind, CheckBox Required, TextBox Options, Border Card)> questions = [];
+    readonly List<(TextBox Text, ComboBox Kind, CheckBox Required, Func<string[]> Options, Border Card)> questions = [];
     readonly List<Control> answers = [];
     string[] targetIds = [];
     SurveyDetail? current;
@@ -90,6 +90,11 @@ public partial class SurveyWindow : Window, IUnsaved
         if (OwnSurvey) await RenderResults(); else ResultsPanel.Children.Clear();
     }
     void NewSurvey(object sender, RoutedEventArgs e) => ShowCreate(true);
+    // Opened from a message: that survey is the one shown once the list loads.
+    internal void Select(string id, bool sent) { box = sent ? "sent" : "received"; UpdateTabs(); desiredSurveyId = id; }
+    // The title of the message sent along with a survey; a message with this title leads back to it.
+    internal const string AnnouncementPrefix = "[설문] ";
+    internal static string Announcement(string title) { var subject = AnnouncementPrefix + title.Trim(); return subject.Length > 200 ? subject[..200] : subject; }
     void ChooseTargets(object sender, RoutedEventArgs e)
     { var picker = new RecipientWindow(main, people, false, targetIds); if (picker.ShowDialog() == true) { targetIds = picker.SelectedIds; TargetLabel.Text = string.Join(", ", people.Where(p => targetIds.Contains(p.Id)).Select(p => p.Label)); } }
     void AddQuestionClick(object sender, RoutedEventArgs e) => AddQuestion();
@@ -104,11 +109,46 @@ public partial class SurveyWindow : Window, IUnsaved
         var row = new StackPanel { Orientation = Orientation.Horizontal }; panel.Children.Add(row);
         var type = new ComboBox { ItemsSource = new[] { "객관식", "주관식" }, SelectedIndex = kind == "text" ? 1 : 0, Width = 130 }; row.Children.Add(type);
         var required = new CheckBox { Content = "필수 응답", IsChecked = true, Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; row.Children.Add(required);
-        var hint = new TextBlock { Text = "선택지 · 한 줄에 하나씩", FontSize = 11, Margin = new Thickness(0, 10, 0, 6) }; panel.Children.Add(hint);
-        var choices = new TextBox { Text = string.Join("\n", options ?? new[] { "찬성", "반대" }), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 65, MaxLength = 4200 }; panel.Children.Add(choices);
-        void SetKind() => hint.Visibility = choices.Visibility = type.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var hint = new TextBlock { Text = "선택지", FontSize = 11, Margin = new Thickness(0, 10, 0, 4) }; panel.Children.Add(hint);
+        // Choices are one box each, as in Google Forms: ‘+ 선택지 추가’ adds one, ✕ takes one away, and Enter in a box starts
+        // the next one below it. Two always stay, since a choice question needs at least two.
+        var choices = new StackPanel(); panel.Children.Add(choices);
+        var addChoice = new Button { Content = "+ 선택지 추가", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
+        addChoice.SetResourceReference(StyleProperty, "SubtleButton"); panel.Children.Add(addChoice);
+        IEnumerable<(DockPanel Row, TextBox Box, Button Remove)> Rows() => choices.Children.OfType<DockPanel>().Select(row => (row, (TextBox)row.Tag, row.Children.OfType<Button>().First()));
+        void Renumber()
+        {
+            var all = Rows().ToArray(); addChoice.IsEnabled = all.Length < 20;
+            for (var n = 0; n < all.Length; n++)
+            {
+                all[n].Remove.IsEnabled = all.Length > 2;
+                System.Windows.Automation.AutomationProperties.SetName(all[n].Box, $"선택지 {n + 1}"); System.Windows.Automation.AutomationProperties.SetName(all[n].Remove, $"선택지 {n + 1} 지우기");
+            }
+        }
+        TextBox? AddChoice(string value, int at)
+        {
+            if (choices.Children.Count >= 20) { CreateFeedback.Text = "선택지는 최대 20개입니다."; return null; }
+            var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
+            var mark = new TextBlock { Text = "○", FontSize = 14, Width = 22, VerticalAlignment = VerticalAlignment.Center }; mark.SetResourceReference(TextBlock.ForegroundProperty, "Faint");
+            DockPanel.SetDock(mark, Dock.Left); row.Children.Add(mark);
+            var remove = new Button { Content = "✕", Width = 30, Padding = new Thickness(0), Margin = new Thickness(6, 0, 0, 0), ToolTip = "이 선택지 지우기" }; remove.SetResourceReference(StyleProperty, "SubtleButton");
+            DockPanel.SetDock(remove, Dock.Right); row.Children.Add(remove);
+            var box = new TextBox { Text = value, MaxLength = 200 }; row.Children.Add(box); row.Tag = box;
+            box.PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key != System.Windows.Input.Key.Enter) return;
+                e.Handled = true; AddChoice("", choices.Children.IndexOf(row) + 1)?.Focus();
+            };
+            remove.Click += (_, _) => { if (choices.Children.Count <= 2) return; var at = choices.Children.IndexOf(row); choices.Children.Remove(row); Renumber(); if (Rows().ElementAtOrDefault(Math.Max(0, at - 1)) is { Box: { } near }) near.Focus(); };
+            if (at < 0 || at > choices.Children.Count) choices.Children.Add(row); else choices.Children.Insert(at, row);
+            Renumber(); return box;
+        }
+        foreach (var option in options ?? ["찬성", "반대"]) AddChoice(option, -1);
+        while (choices.Children.Count < 2) AddChoice("", -1);
+        addChoice.Click += (_, _) => AddChoice("", -1)?.Focus();
+        void SetKind() => hint.Visibility = choices.Visibility = addChoice.Visibility = type.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
         type.SelectionChanged += (_, _) => SetKind(); SetKind();
-        questions.Add((title, type, required, choices, card)); QuestionsPanel.Children.Add(card);
+        questions.Add((title, type, required, () => Rows().Select(r => r.Box.Text.Trim()).Where(o => o.Length > 0).ToArray(), card)); QuestionsPanel.Children.Add(card);
         remove.Click += (_, _) => { questions.RemoveAll(q => q.Card == card); QuestionsPanel.Children.Remove(card); };
     }
     async void CreateClick(object sender, RoutedEventArgs e) => await Run(CreateSurvey);
@@ -118,17 +158,33 @@ public partial class SurveyWindow : Window, IUnsaved
         if (!TimeSpan.TryParseExact(DeadlineTime.Text.Trim(), @"hh\:mm", null, out var time) || DeadlineDate.SelectedDate is not DateTime date) { CreateFeedback.Text = "마감일과 시간을 확인하세요. 예: 17:00"; return; }
         if (SendAll.IsChecked == true && Notice.Show(this, "전체 교직원에게 설문을 보내시겠습니까?", "전체 발송", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         var qs = questions.Select(q => new SurveyQuestion(q.Text.Text.Trim(), q.Kind.SelectedIndex == 0 ? "choice" : "text", q.Required.IsChecked == true,
-            q.Kind.SelectedIndex == 0 ? q.Options.Text.Split('\n').Select(o => o.Trim()).Where(o => o.Length > 0).ToArray() : [])).ToArray();
+            q.Kind.SelectedIndex == 0 ? q.Options() : [])).ToArray();
         busy = true; CreateButton.IsEnabled = false;
         try
         {
             var result = await main.Api!.Send<JsonElement>(HttpMethod.Post, "api/surveys", new { title = TitleBox.Text, description = DescriptionBox.Text, deadline = new DateTimeOffset(date.Date + time).ToUnixTimeMilliseconds(), questions = qs, targetIds, all = SendAll.IsChecked == true, anonymous = AnonymousBox.IsChecked == true });
             var id = result.GetProperty("id").GetString()!;
-            box = "sent"; UpdateTabs(); ShowCreate(false); await Reload(id); Feedback.Text = "설문을 보냈습니다.";
+            // The survey is out; the message telling the same people about it follows, and a failed message keeps the survey.
+            var failed = NotifyByMessage.IsChecked == true ? await Announce(TitleBox.Text, DescriptionBox.Text, new DateTimeOffset(date.Date + time), SendAll.IsChecked == true) : null;
+            box = "sent"; UpdateTabs(); ShowCreate(false); await Reload(id);
+            Feedback.Text = failed is not null ? "설문은 보냈지만 알림 메시지는 보내지 못했습니다. " + failed : NotifyByMessage.IsChecked == true ? "설문과 알림 메시지를 보냈습니다." : "설문을 보냈습니다.";
             TitleBox.Clear(); DescriptionBox.Clear(); AnonymousBox.IsChecked = false; questions.Clear(); QuestionsPanel.Children.Clear(); AddQuestion();
         }
         catch (Exception error) { CreateFeedback.Text = error.Message; }
         finally { busy = false; CreateButton.IsEnabled = true; }
+    }
+    // A message to the survey's people with its title, notes and deadline, sent through the ordinary message box, so it
+    // reaches them on any server version. Returns why it failed, or null.
+    async Task<string?> Announce(string title, string description, DateTimeOffset deadline, bool all)
+    {
+        try
+        {
+            var subject = Announcement(title);
+            var body = (description.Trim().Length > 0 ? description.Trim() + "\n\n" : "") + $"마감: {deadline:yyyy.MM.dd HH:mm}\n왼쪽 메뉴의 ‘설문’에서 응답해 주세요.";
+            await main.Api!.Send<JsonElement>(HttpMethod.Post, "api/messages", new { clientId = Guid.NewGuid().ToString(), title = subject, body, recipientIds = all ? [] : targetIds, attachmentIds = Array.Empty<string>(), all });
+            return null;
+        }
+        catch (Exception error) { return error.Message; }
     }
     async void SaveAnswer(object sender, RoutedEventArgs e) => await Run(() => SubmitAnswers());
     public async Task SubmitAnswers(string[]? supplied = null)

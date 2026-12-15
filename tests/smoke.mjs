@@ -32,7 +32,7 @@ function start(overrides = {}) {
   server = spawn(packaged ? path.join(packageRoot, 'server/SchoolMessenger.Server.exe') : dotnet, packaged ? ['--urls', address] : [serverDll, '--urls', address], {
     cwd: packaged ? path.join(packageRoot, 'server') : path.join(root, 'src/SchoolMessenger.Server'), windowsHide: true,
     env: { ...process.env, ASPNETCORE_ENVIRONMENT: 'Development', School__DataDirectory: data,
-      School__AdminPassword: password, School__RetentionSeconds: '8', School__CleanupSeconds: '1', ...overrides }
+      School__AdminPassword: password, School__RetentionSeconds: '8', School__CleanupSeconds: '1', School__RequestLimitPerMinute: '3000', ...overrides }
   });
   server.stdout.on('data', text => { output += text; }); server.stderr.on('data', text => { output += text; });
 }

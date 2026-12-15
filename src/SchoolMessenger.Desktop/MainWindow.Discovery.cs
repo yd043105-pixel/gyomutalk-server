@@ -24,7 +24,7 @@ public partial class MainWindow
             if(school is not null&&candidates.Where(c=>SchoolList.Same(school,c.SchoolName,c.SchoolAddress)).ToArray() is [var only])
             {ServerAddress.Text=only.Address.TrimEnd('/');SavePreferences();LoginMessage(school.Name+" 서버를 찾았습니다. 이름과 비밀번호로 로그인하세요.",false);return;}
             if(school is not null&&candidates.Length==0){LoginMessage("같은 학교망에서 "+school.Name+" 서버를 찾지 못했습니다. 학교망에 연결했는지 확인하거나, 관리자에게 받은 학교 연결 QR의 주소를 ‘학교 서버 주소’에 넣으세요.");return;}
-            if(candidates.Length==0){LoginMessage("같은 망에서 학교 서버를 찾지 못했습니다. 서버 PC에서 교무톡 서버가 실행 중인지 확인하고, 관리자 프로그램의 ‘교사 PC 접속 주소’를 직접 입력하세요. 교사 PC와 서버 PC가 다른 망이면 자동검색이 되지 않습니다.");return;}
+            if(candidates.Length==0){LoginMessage("학교 서버를 자동으로 찾지 못했습니다. 이 PC가 학교 인터넷(교내망)에 연결돼 있는지 확인하고 다시 눌러 보세요. 그래도 안 되면 관리자에게 학교 서버 주소를 받아 ‘학교 서버 주소’ 칸에 넣으세요.");return;}
             // The school chosen on the sign-in screen comes first, so same-named schools elsewhere are not picked by mistake.
             candidates=candidates.OrderBy(c=>schoolPick.Selected is {} s&&SchoolList.Same(s,c.SchoolName,c.SchoolAddress)?0:1).ToArray();
             var picker=new Window{Owner=this,Title="찾은 학교 서버 확인",Width=490,Height=400,Resources=Resources,Style=(Style)FindResource("SchoolWindow"),WindowStartupLocation=WindowStartupLocation.CenterOwner};

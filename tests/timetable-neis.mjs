@@ -190,7 +190,9 @@ try{
  await teacher.request('timetable/swaps/'+pendingSwap.id+'/decision','POST',{status:'cancelled'});
  assert.equal((await homeroom.request('timetable/swaps')).find(s=>s.id===child.id).status,'review');
  await teacher.request('timetable/swap-plan','POST',{dates:[mondayText],dependencies:[child.id]},409);
- await duty.request('timetable/swaps/'+child.id+'/decision','POST',{status:'rejected'});
+ await duty.request('timetable/swaps/'+child.id+'/decision','POST',{status:'rejected',note:'가'.repeat(301)},400);
+ await duty.request('timetable/swaps/'+child.id+'/decision','POST',{status:'rejected',note:'  그날 학년 행사가 있습니다  '});
+ assert.equal((await teacher.request('timetable/swaps')).find(s=>s.id===child.id).reviewNote,'그날 학년 행사가 있습니다');
  check('pending exchanges are visible with private reasons, projection leaves official data alone, and cancelling a predecessor flags its dependent');
 
  const bundle={id:uid(),name:'가상 연강',kind:'consecutive',slots:[pos(mondayText,1),pos(mondayText,2)]};

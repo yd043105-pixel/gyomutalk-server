@@ -61,6 +61,7 @@
      </StackPanel>
      <local:MessageBody x:Name="DetailBody" FontSize="13"/>
      <Button x:Name="RecallButton" Content="메시지 회수" Click="Recall" Visibility="Collapsed" HorizontalAlignment="Left" FontSize="11" Margin="0,16,0,14"/>
+     <Button x:Name="SurveyLinkButton" Content="설문 응답하기" Click="OpenLinkedSurvey" Visibility="Collapsed" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,16,0,14"/>
      <Button x:Name="SubmissionButton" Content="파일 제출 · 현황 보기" Click="OpenSubmission" Visibility="Collapsed" HorizontalAlignment="Left" FontSize="11" Margin="0,16,0,14"/>
     </StackPanel></ScrollViewer>
     <!-- Attachments stay in sight under the text, however long it is; many files scroll in their own strip. -->
