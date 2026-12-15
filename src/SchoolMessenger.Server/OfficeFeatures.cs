@@ -70,7 +70,7 @@ public static class OfficeFeatures
             using(var find=Store.Command(db,"SELECT 1 FROM Users WHERE Id=$id AND Active=1",tx,("$id",request.UserId)))if(find.ExecuteScalar() is null)return Results.NotFound();
             using(var command=Store.Command(db,"INSERT INTO OfficePermissions(UserId,CalendarManager,RoomManager,CourseManager) VALUES($id,$calendar,$rooms,COALESCE($course,0)) ON CONFLICT(UserId) DO UPDATE SET CalendarManager=$calendar,RoomManager=$rooms,CourseManager=COALESCE($course,CourseManager)",tx,("$id",request.UserId),("$calendar",request.CalendarManager),("$rooms",request.RoomManager),("$course",request.CourseManager)))command.ExecuteNonQuery();
             StaffAccounts.Audit(db,tx,User(c),"office.permissions",request.UserId);tx.Commit();
-            // A duty can bring a menu (수강신청) with it, so connected programs read their menus again.
+            // A duty can bring a menu (특별활동 신청) with it, so connected programs read their menus again.
             try{await hub.Clients.Group(request.UserId).SendAsync("FeaturesChanged");}catch{/* Programs also read it when they sign in. */}
             return Results.Ok();
         });

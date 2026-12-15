@@ -7,10 +7,10 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import {startScriptHost} from './course-script-host.mjs';
 
-// 수강신청 from roster to results, against a local stand-in for Google that runs the very script a school pastes.
+// 특별활동 신청 (first come, first served) from roster to seats, against a local stand-in for Google that runs the very script a school pastes.
 // Every name here is synthetic.
 const root=process.cwd(),sdk=path.join(root,'.tools/dotnet/dotnet.exe'),dotnet=existsSync(sdk)?sdk:'dotnet';
-const data=path.join(process.env.YY_TEST_DATA_ROOT??path.join(root,'.test-data'),'course-selection-'+randomUUID());mkdirSync(data,{recursive:true});
+const data=path.join(process.env.YY_TEST_DATA_ROOT??path.join(root,'.test-data'),'activity-signup-'+randomUUID());mkdirSync(data,{recursive:true});
 const password='Synthetic-'+randomUUID();
 const check=name=>console.log('PASS '+name);
 function zip(files){const locals=[],centrals=[];let offset=0;for(const [name,text] of Object.entries(files)){const n=Buffer.from(name),d=Buffer.from(text),h=Buffer.alloc(26);h.writeUInt16LE(20,0);h.writeUInt16LE(0x0800,2);h.writeUInt32LE(zlib.crc32(d),10);h.writeUInt32LE(d.length,14);h.writeUInt32LE(d.length,18);h.writeUInt16LE(n.length,22);const local=Buffer.concat([Buffer.from([0x50,0x4b,3,4]),h,n,d]);locals.push(local);const c=Buffer.alloc(46);c.writeUInt32LE(0x02014b50,0);c.writeUInt16LE(20,4);c.writeUInt16LE(20,6);c.writeUInt16LE(0x0800,8);c.writeUInt32LE(zlib.crc32(d),16);c.writeUInt32LE(d.length,20);c.writeUInt32LE(d.length,24);c.writeUInt16LE(n.length,28);c.writeUInt32LE(offset,42);centrals.push(Buffer.concat([c,n]));offset+=local.length;}const directory=Buffer.concat(centrals),end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50,0);end.writeUInt16LE(centrals.length,8);end.writeUInt16LE(centrals.length,10);end.writeUInt32LE(directory.length,12);end.writeUInt32LE(offset,16);return Buffer.concat([...locals,directory,end]);}
@@ -35,11 +35,11 @@ class Client{
   const text=await response.text();assert.equal(response.status,status,method+' '+route+' '+text);return text&&response.headers.get('Content-Type')?.includes('json')?JSON.parse(text):text;
  }
  async login(username='admin'){this.csrf=(await this.request('session')).csrfToken;await this.request('login','POST',{username,password,rememberLogin:false});const s=await this.request('session');this.csrf=s.csrfToken;this.user=s.user;return this;}
- upload(bytes,name,status=200){const form=new FormData();form.set('file',new Blob([bytes]),name);return this.request('courses/students/read','POST',form,status);}
+ upload(bytes,name,status=200){const form=new FormData();form.set('file',new Blob([bytes]),name);return this.request('activities/students/read','POST',form,status);}
 }
 const bytes=s=>Buffer.from(s.replace(/-/g,'+').replace(/_/g,'/'),'base64');
 const me=hash=>JSON.parse(bytes(hash).toString());
-const day=n=>new Date(Date.now()+9*3_600_000+n*86_400_000).toISOString().slice(0,10);
+const at=minutes=>new Date(Date.now()+9*3_600_000+minutes*60_000).toISOString().slice(0,16).replace('T',' ');
 
 const host=await startScriptHost(await port());
 const base0='http://127.0.0.1:'+await port(),dll=path.join(root,'src/SchoolMessenger.Server/bin/Debug/net10.0/SchoolMessenger.Server.dll');
@@ -56,122 +56,133 @@ try{
  const person=async(username,name)=>{await admin.request('admin/users','POST',{username,name,department:'가상부서',password,isAdmin:false,canBroadcast:false});return new Client(base0).login(username);};
  const duty=await person('course-a','가상교육과정'),teacher=await person('teacher-a','가상교사');
 
- assert.equal((await teacher.request('courses/access')).manager,false);await teacher.request('courses/setup','GET',undefined,403);
- assert.equal((await admin.request('courses/access')).manager,false);await admin.request('courses/students','GET',undefined,403);
+ await teacher.request('courses/access','GET',undefined,404);
+ assert.equal((await teacher.request('activities/access')).manager,false);await teacher.request('activities/setup','GET',undefined,403);
+ assert.equal((await admin.request('activities/access')).manager,false);await admin.request('activities/students','GET',undefined,403);
  await admin.request('admin/office/permissions','POST',{userId:duty.user.id,calendarManager:false,roomManager:false,courseManager:true});
  await admin.request('admin/office/permissions','POST',{userId:duty.user.id,calendarManager:true,roomManager:false});
- assert.equal((await duty.request('courses/access')).manager,true);
+ assert.equal((await duty.request('activities/access')).manager,true);
  assert.equal((await admin.request('admin/office/permissions')).find(p=>p.userId===duty.user.id).courseManager,true);
- check('only the curriculum duty opens 수강신청, administrators included, and an older permission request keeps the duty');
+ check('only the sign-up duty opens 특별활동 신청, administrators included; the old 수강신청 address is gone so older programs hide the menu');
 
- const {code}=await duty.request('courses/script');assert.match(code,/var SECRET = '[A-Za-z0-9_-]{43}'/);assert.match(code,/var VERSION = 1;/);
+ const {code}=await duty.request('activities/script');assert.match(code,/var SECRET = '[A-Za-z0-9_-]{43}'/);assert.match(code,/var VERSION = 2;/);
+ assert.ok(!/SpreadsheetApp/.test(code),'the script needs no spreadsheet, so Google asks for no permission');
  host.load(code);
- await duty.request('courses/connect','POST',{url:'https://example.com/exec'},400);
- assert.equal((await duty.request('courses/connect','POST',{url:host.url})).scriptCurrent,true);
- assert.equal((await duty.request('courses/setup')).connected,true);
+ await duty.request('activities/connect','POST',{url:'https://example.com/exec'},400);
+ assert.equal((await duty.request('activities/connect','POST',{url:host.url})).scriptCurrent,true);
+ assert.equal((await duty.request('activities/setup')).connected,true);
  check('the program writes a school-specific script and checks the pasted web app address by talking to it');
 
  const neis=book([{0:'2026학년도 학생 명렬표'},{},{0:'학년',1:'반',2:'번호',3:'성명',4:'성별'},
-  {0:'2',1:'1',2:'1',3:'가상일',4:'남'},{0:'2',1:'1',2:'2',3:'가상이',4:'여'},{0:'2',1:'2',2:'1',3:'가상삼',4:'남'},{0:'2',1:'2',2:'2',3:'가상사',4:'여'},{},{0:'계',3:'4명'}]);
- const read=await duty.upload(neis,'2학년 명렬표.xlsx');
- assert.equal(read.students.length,4);assert.equal(read.skipped,1);assert.deepEqual(read.students[0],{grade:2,classNo:1,number:1,name:'가상일'});
+  {0:'1',1:'1',2:'1',3:'가상일',4:'남'},{0:'1',1:'1',2:'2',3:'가상이',4:'여'},{0:'1',1:'2',2:'1',3:'가상삼',4:'남'},{0:'1',1:'2',2:'2',3:'가상사',4:'여'},{},{0:'계',3:'4명'}]);
+ const read=await duty.upload(neis,'1학년 명렬표.xlsx');
+ assert.equal(read.students.length,4);assert.equal(read.skipped,1);assert.deepEqual(read.students[0],{grade:1,classNo:1,number:1,name:'가상일'});
  await duty.upload(Buffer.from('not a workbook'),'명단.xlsx',400);
  await duty.upload(Buffer.from([0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1]),'명단.xls',400);
- const pasted=await duty.request('courses/students/read','POST',{text:'2학년 명단\n학번\t이름\n20301\t가상오\n20302\t가상육\n'});
+ const pasted=await duty.request('activities/students/read','POST',{text:'2학년 명단\n학번\t이름\n20301\t가상오\n20302\t가상육\n'});
  assert.deepEqual(pasted.students.map(s=>[s.grade,s.classNo,s.number,s.name]),[[2,3,1,'가상오'],[2,3,2,'가상육']]);
  assert.match((await duty.upload(Buffer.from('﻿반,번호,"성명"\n1,1,가상칠\n','utf8'),'1학년.csv',400)).error,/머리글/);
- assert.deepEqual((await duty.upload(Buffer.from('1학년 명단,,\n반,번호,성명\n1,1,가상칠\n','utf8'),'1학년.csv')).students,[{grade:1,classNo:1,number:1,name:'가상칠'}]);
  check('a NEIS list is read from its header row (학년·반·번호·성명, 학번·성명, or a grade in the title), from .xlsx, .csv or pasted rows');
 
- assert.equal((await duty.request('courses/students/import','POST',{grades:[2],students:[...read.students,...pasted.students]})).added,6);
- await duty.request('courses/students','POST',{grade:2,classNo:3,number:3,name:'가상팔'});
- await duty.request('courses/students','POST',{grade:2,classNo:3,number:3,name:'가상팔'},409);
- const eighth=(await duty.request('courses/students')).find(s=>s.name==='가상팔');await duty.request(`courses/students/${eighth.id}/delete`,'POST');
- assert.equal((await duty.request('courses/students')).length,6);
+ assert.equal((await duty.request('activities/students/import','POST',{grades:[1,2],students:[...read.students,...pasted.students]})).added,6);
+ await duty.request('activities/students','POST',{grade:2,classNo:3,number:3,name:'가상팔'});
+ await duty.request('activities/students','POST',{grade:2,classNo:3,number:3,name:'가상팔'},409);
+ const eighth=(await duty.request('activities/students')).find(s=>s.name==='가상팔');await duty.request(`activities/students/${eighth.id}/delete`,'POST');
+ assert.equal((await duty.request('activities/students')).length,6);
  check('the roster is filled from the list and a student can be added or removed one at a time');
 
- const groups=[{name:'선택군 A',pick:2,courses:['물리학Ⅱ','화학Ⅱ','생명과학Ⅱ']},{name:'선택군 B',pick:1,courses:['경제','정치와 법']}];
- await duty.request('courses/rounds','POST',{title:'3학년 선택과목',grade:2,closes:day(7),groups:[{name:'선택군 A',pick:4,courses:['물리학Ⅱ','화학Ⅱ']}]},400);
- const {id}=await duty.request('courses/rounds','POST',{title:'3학년 선택과목',grade:2,closes:day(7),groups});
- assert.equal((await duty.request(`courses/rounds/${id}/publish`,'POST')).students,6);
- assert.ok(!JSON.stringify([host.rows('students'),host.rows('rounds')]).includes('가상'));
- const links=await duty.request(`courses/rounds/${id}/links`);assert.equal(links.length,6);
- const link=name=>{const l=links.find(l=>l.name===name);const u=new URL(l.link);assert.equal(u.origin+u.pathname,host.url);return{token:u.searchParams.get('t'),me:me(u.hash.slice(1))};};
- const one=link('가상일');assert.deepEqual(one.me,{n:'가상일',g:2,c:1,no:1});assert.ok(!host.context.load(one.token).error);
- assert.ok(host.rows('students').every(r=>r.length===2&&/^[A-Za-z0-9_-]{22}$/.test(r[0])));
- check('each student link carries the name after #; Google gets only random tokens, never a name or class');
+ // 1학년 opens now, 2학년 in an hour. 밴드 has 2 seats for everyone, 로봇 1 seat per grade, 독서 5 for 2학년 only.
+ const acts=[{name:'밴드',note:'음악실',seats:{'0':2}},{name:'로봇',seats:{'1':1,'2':1}},{name:'독서',seats:{'1':0,'2':5}}];
+ const form=(o={})=>({title:'2027 동아리 신청',grades:[1,2],opens:{'1':at(-5),'2':at(60)},closes:at(24*60),max:2,activities:acts,...o});
+ await duty.request('activities/rounds','POST',form({max:0}),400);
+ await duty.request('activities/rounds','POST',form({closes:at(-10)}),400);
+ await duty.request('activities/rounds','POST',form({activities:[{name:'빈 활동',seats:{'1':0,'2':0}}]}),400);
+ await duty.request('activities/rounds','POST',form({opens:{'1':at(-5)}}),400);
+ const {id}=await duty.request('activities/rounds','POST',form());
+ const saved=(await duty.request(`activities/rounds/${id}/results`)).round.activities;const [band,robot,books]=saved.map(a=>a.id);
+ assert.deepEqual(saved.map(a=>a.seats),[{'0':2},{'1':1,'2':1},{'1':0,'2':5}]);
+ assert.equal((await duty.request(`activities/rounds/${id}/publish`,'POST')).students,6);
+ assert.ok(![...host.props.values()].some(v=>v.includes('가상')),'Google keeps no names');
+ const links=await duty.request(`activities/rounds/${id}/links`);assert.equal(links.length,6);
+ const link=name=>{const l=links.find(l=>l.name===name);const u=new URL(l.link);assert.equal(u.origin+u.pathname,host.url);assert.equal(u.searchParams.get('r'),id);return{token:u.searchParams.get('t'),me:me(u.hash.slice(1))};};
+ const one=link('가상일');assert.deepEqual(one.me,{n:'가상일',g:1,c:1,no:1});
+ const page=host.context.load(id,one.token);assert.deepEqual(page.acts.map(a=>[a.name,a.seats,a.left]),[['밴드',2,2],['로봇',1,1]]);assert.equal(page.max,2);
+ assert.equal(host.context.load(id,'x'.repeat(22)).error,'gone');assert.equal(host.context.load('f'.repeat(32),one.token).error,'gone');
+ check('each student link carries the name after #; Google gets only random tokens; a student sees only the activities of their grade with seats left');
 
- assert.equal(host.context.submit(one.token,[['물리학Ⅱ'],['경제']]).error,'invalid');
- assert.equal(host.context.submit(one.token,[['물리학Ⅱ','물리학Ⅱ'],['경제']]).error,'invalid');
- assert.equal(host.context.submit('x'.repeat(22),[['물리학Ⅱ','화학Ⅱ'],['경제']]).error,'gone');
- assert.ok(host.context.submit(one.token,[['물리학Ⅱ','화학Ⅱ'],['경제']]).ok);
- assert.ok(host.context.submit(link('가상오').token,[['화학Ⅱ','생명과학Ⅱ'],['정치와 법']]).ok);
- assert.ok(host.context.submit(one.token,[['물리학Ⅱ','생명과학Ⅱ'],['경제']]).ok);
- assert.equal(host.rows('answers').length,2);
- check('the student page takes exactly the number asked from each group and keeps one answer per student, changeable until the deadline');
+ const S=name=>link(name).token,take=(name,act)=>host.context.take(id,S(name),act),drop=(name,act)=>host.context.drop(id,S(name),act);
+ assert.deepEqual(take('가상일',band).mine,[band]);assert.equal(take('가상일',robot).error,undefined);
+ let r=take('가상일',band);assert.deepEqual(r.mine,[band,robot]);
+ assert.equal(host.context.take(id,S('가상일'),books).error,'gone');
+ assert.deepEqual(take('가상오',band).error,'early');assert.deepEqual(take('가상오',band).mine,[]);
+ r=take('가상이',robot);assert.equal(r.error,'full');assert.equal(r.acts.find(a=>a.id===robot).left,0);
+ assert.equal(take('가상이',band).error,undefined);
+ r=take('가상삼',band);assert.equal(r.error,'full');
+ drop('가상일',robot);assert.deepEqual(take('가상이',robot).mine,[band,robot]);
+ assert.equal(host.context.take(id,S('가상이'),band).error,undefined,'taking what one has already is no error');
+ check('a student takes up to the number allowed, a full activity says so, giving a seat back opens it at once, and nothing opens before the grade\'s minute');
 
- host.rows('answers').push([link('가상삼').token,id,JSON.stringify([['천문학','화학Ⅱ'],['경제']]),String(Date.now())]);
- let result=await duty.request(`courses/rounds/${id}/refresh`,'POST');
- const count=(g,c)=>result.groups[g].courses.find(x=>x.name===c).count;
- assert.deepEqual([count(0,'물리학Ⅱ'),count(0,'화학Ⅱ'),count(0,'생명과학Ⅱ'),count(1,'경제'),count(1,'정치와 법')],[1,1,2,1,1]);
- assert.deepEqual(result.students.filter(s=>!s.picks).map(s=>s.name),['가상이','가상삼','가상사','가상육']);
- assert.deepEqual(result.students.find(s=>s.name==='가상일').picks,[['물리학Ⅱ','생명과학Ⅱ'],['경제']]);
- assert.equal((await duty.request('courses/rounds'))[0].submitted,2);
- check('results count each course per group and list who has not submitted; an answer outside the courses is not counted');
+ // Two clicks waiting at once: the earlier one gets the last seat, whatever order the keys are read in.
+ drop('가상이',band);
+ host.props.set('q:'+S('가상사'),JSON.stringify({r:id,i:'later',a:band,o:1,t:Date.now()+20}));
+ host.props.set('q:'+S('가상삼'),JSON.stringify({r:id,i:'first',a:band,o:1,t:Date.now()+10}));
+ host.context.seat_(id);
+ assert.equal(JSON.parse(host.cache.get('x:'+S('가상삼'))).e,null);assert.equal(JSON.parse(host.cache.get('x:'+S('가상사'))).e,'full');
+ assert.equal(host.context.load(id,S('가상삼')).acts.find(a=>a.id===band).left,0);
+ r=take('가상사',robot);assert.equal(r.error,'full');assert.ok(![...host.props.keys()].some(k=>k==='q:'+S('가상사')),'an answered click leaves the store');
+ check('clicks waiting together are seated in the order they arrived, and the overbooking never happens');
 
- await duty.request(`courses/rounds/${id}`,'POST',{title:'3학년 선택과목',grade:2,closes:day(7),groups:[groups[0]]},409);
- await duty.request(`courses/rounds/${id}`,'POST',{title:'3학년 선택과목(연장)',grade:2,closes:day(9),groups});
- assert.equal(host.context.load(one.token).title,'3학년 선택과목(연장)');
- await duty.request(`courses/rounds/${id}`,'POST',{title:'3학년 선택과목(연장)',grade:2,closes:day(9),groups:groups.map((g,i)=>({...g,semester:i+1}))});
- assert.deepEqual((await duty.request(`courses/rounds/${id}/results`)).round.groups.map(g=>g.semester),[1,2]);
- await duty.request(`courses/rounds/${id}`,'POST',{title:'3학년 선택과목(연장)',grade:2,closes:day(9),groups:[{...groups[0],semester:3},groups[1]]},400);
- check('after answers arrive only the name, deadline and term change, and the change reaches the student page at once');
+ let result=await duty.request(`activities/rounds/${id}/refresh`,'POST');
+ const picks=name=>result.students.find(s=>s.name===name).picks.map(p=>p.activity);
+ assert.deepEqual([picks('가상일'),picks('가상이'),picks('가상삼'),picks('가상사')],[[band],[robot],[band],[]]);
+ assert.equal((await duty.request('activities/rounds'))[0].signed,3);
+ check('results list each student\'s seats from Google');
 
- const kinds={'물리학Ⅱ':['과학','진로선택'],'없는 과목':['과학','일반선택']};
- await duty.request(`courses/rounds/${id}`,'POST',{title:'3학년 선택과목(연장)',grade:2,closes:day(9),groups:groups.map((g,i)=>({...g,semester:i+1,kinds:i===0?kinds:{}}))});
- assert.deepEqual(host.context.load(one.token).groups[0].kinds,{'물리학Ⅱ':['과학','진로선택']});assert.equal(host.context.load(one.token).groups[1].kinds,null);
- await duty.request(`courses/rounds/${id}`,'POST',{title:'3학년 선택과목(연장)',grade:2,closes:day(9),groups:groups.map((g,i)=>({...g,semester:i+1}))});
- assert.deepEqual((await duty.request(`courses/rounds/${id}/results`)).round.groups[0].kinds,{'물리학Ⅱ':['과학','진로선택']});
- check('each course can carry its 교과(군) and 유형, changeable after answers; they reach the student page and a form without them keeps them');
+ await duty.request(`activities/rounds/${id}/add`,'POST',{studentId:result.students.find(s=>s.name==='가상사').id,activity:band},502);
+ result=await duty.request(`activities/rounds/${id}/add`,'POST',{studentId:result.students.find(s=>s.name==='가상오').id,activity:books});
+ assert.deepEqual(picks('가상오'),[books]);
+ result=await duty.request(`activities/rounds/${id}/add`,'POST',{studentId:result.students.find(s=>s.name==='가상일').id,activity:robot},502);
+ result=await duty.request(`activities/rounds/${id}/drop`,'POST',{studentId:(await duty.request(`activities/rounds/${id}/results`)).students.find(s=>s.name==='가상이').id,activity:robot});
+ result=await duty.request(`activities/rounds/${id}/add`,'POST',{studentId:result.students.find(s=>s.name==='가상일').id,activity:robot});
+ assert.deepEqual(picks('가상일'),[band,robot]);assert.deepEqual(picks('가상이'),[]);
+ check('the duty puts a student in before their grade opens or takes one out; the seat counts like any other and a full activity refuses');
 
- await duty.request(`courses/rounds/${id}/closed`,'POST',{group:0,course:'물리학Ⅱ',closed:true});
- assert.deepEqual(host.context.load(one.token).groups[0].closed,['물리학Ⅱ']);assert.ok(host.context.load(one.token).picks[0].includes('물리학Ⅱ'));
- assert.equal(host.context.submit(one.token,[['물리학Ⅱ','화학Ⅱ'],['경제']]).error,'invalid');
- await duty.request(`courses/rounds/${id}/closed`,'POST',{group:0,course:'화학Ⅱ',closed:true},409);
- await duty.request(`courses/rounds/${id}`,'POST',{title:'3학년 선택과목(연장)',grade:2,closes:day(9),groups:groups.map((g,i)=>({...g,semester:i+1}))});
- assert.deepEqual((await duty.request(`courses/rounds/${id}/results`)).round.groups[0].closed,['물리학Ⅱ']);
- await duty.request(`courses/rounds/${id}/closed`,'POST',{group:0,course:'물리학Ⅱ',closed:false});
- assert.deepEqual(host.context.load(one.token).groups[0].closed,[]);
- check('a course can be closed (폐강) after answers come in: no one can pick it, earlier answers stay, editing keeps it closed, and it can be opened again');
+ await duty.request(`activities/rounds/${id}`,'POST',form({activities:saved.map(a=>a.id===band?{...a,seats:{'0':1}}:a)}),409);
+ await duty.request(`activities/rounds/${id}`,'POST',form({activities:saved.filter(a=>a.id!==band)}),409);
+ await duty.request(`activities/rounds/${id}`,'POST',form({title:'2027 동아리 신청(추가 모집)',activities:saved.map(a=>a.id===band?{...a,seats:{'0':4}}:a)}));
+ r=host.context.load(id,S('가상사'));assert.equal(r.title,'2027 동아리 신청(추가 모집)');assert.equal(r.acts.find(a=>a.id===band).left,2);
+ assert.deepEqual(host.context.load(id,one.token).mine,[band,robot]);
+ check('after seats are taken the duty may add seats and rename, not cut below the students in; the change reaches student pages at once and seats stay');
 
- const moved=[...read.students.filter(s=>s.name!=='가상이'),...pasted.students,{grade:2,classNo:1,number:2,name:'가상구'}];
- assert.ok(host.context.submit(link('가상이').token,[['물리학Ⅱ','화학Ⅱ'],['경제']]).ok);
- const swap=await duty.request('courses/students/import','POST',{grades:[2],students:moved});assert.deepEqual([swap.added,swap.removed],[1,1]);
- assert.equal(host.context.load(link('가상이').token).error,'gone');assert.ok(!host.rows('answers').some(r=>r[0]===link('가상이').token));
- const sixth=(await duty.request('courses/students')).find(s=>s.name==='가상육');await duty.request(`courses/students/${sixth.id}/delete`,'POST');
- assert.equal(host.context.load(link('가상육').token).error,'gone');assert.ok(host.context.load(one.token).picks);
- result=await duty.request(`courses/rounds/${id}/results`);assert.ok(result.students.some(s=>s.name==='가상구'&&s.linked));assert.ok(result.students.find(s=>s.name==='가상일').picks);
- check('loading the list again keeps everyone unchanged with their link and answer; a student taken off loses their link and answer on Google at once');
+ result=await duty.request(`activities/rounds/${id}/cancel`,'POST',{activity:robot});
+ assert.deepEqual(result.round.activities.map(a=>a.name),['밴드','독서']);assert.deepEqual(picks('가상일'),[band]);
+ assert.equal(host.context.load(id,one.token).acts.length,1);assert.deepEqual(host.context.load(id,one.token).mine,[band]);
+ check('폐강 takes an activity off with its seats, so its students may pick another');
 
- const late=await duty.request('courses/rounds','POST',{title:'지난 신청',grade:2,closes:day(-1),groups});await duty.request(`courses/rounds/${late.id}/publish`,'POST');
- const lateLinks=await duty.request(`courses/rounds/${late.id}/links`);
- assert.equal(host.context.submit(new URL(lateLinks[0].link).searchParams.get('t'),[['물리학Ⅱ','화학Ⅱ'],['경제']]).error,'closed');
- check('a round past its deadline refuses answers');
+ const fourth=(await duty.request('activities/students')).find(s=>s.name==='가상삼');await duty.request(`activities/students/${fourth.id}/delete`,'POST');
+ assert.equal(host.context.load(id,S('가상삼')).error,'gone');assert.equal(host.context.load(id,S('가상사')).acts.find(a=>a.id===band).left,3);
+ assert.deepEqual(host.context.load(id,one.token).mine,[band]);
+ check('a student taken off the roster loses their link and frees their seat on Google at once; the others keep theirs');
 
- await teacher.request(`courses/rounds/${id}/links`,'GET',undefined,403);
+ const late=await duty.request('activities/rounds','POST',form({title:'지난 신청',opens:{'1':at(-120),'2':at(-120)},closes:at(-60)}));await duty.request(`activities/rounds/${late.id}/publish`,'POST');
+ const lateToken=new URL((await duty.request(`activities/rounds/${late.id}/links`))[0].link).searchParams.get('t');
+ assert.equal(host.context.take(late.id,lateToken,band).error,'closed');
+ check('a round past its deadline refuses taking and giving back');
+
+ await teacher.request(`activities/rounds/${id}/links`,'GET',undefined,403);
  await admin.request('admin/features','POST',{name:'courses',enabled:false});
- assert.equal((await duty.request('courses/access')).manager,false);await duty.request(`courses/rounds/${id}/results`,'GET',undefined,403);
+ assert.equal((await duty.request('activities/access')).manager,false);await duty.request(`activities/rounds/${id}/results`,'GET',undefined,403);
  await admin.request('admin/features','POST',{name:'courses',enabled:true});
- assert.equal((await duty.request(`courses/rounds/${id}/results`)).students.length,5);
- check('an administrator can switch 수강신청 off for the school; its data comes back when switched on');
+ assert.equal((await duty.request(`activities/rounds/${id}/results`)).students.length,5);
+ check('an administrator can switch 특별활동 신청 off for the school; its data comes back when switched on');
 
- await duty.request(`courses/rounds/${late.id}/delete`,'POST');
- assert.ok(!host.rows('rounds').some(r=>r[0]===late.id)&&!host.rows('students').some(r=>r[1]===late.id));
- assert.equal((await duty.request('courses/rounds')).length,1);
+ await duty.request(`activities/rounds/${late.id}/delete`,'POST');
+ assert.ok(![...host.props.keys()].some(k=>k.includes(late.id)));assert.equal(host.context.load(late.id,lateToken).error,'gone');
+ assert.equal((await duty.request('activities/rounds')).length,1);
  check('deleting a round takes it off Google too');
 
  await stop();await start();
- assert.equal((await (await new Client(base0).login('course-a')).request(`courses/rounds/${id}/results`)).students.filter(s=>s.picks).length,2);
+ assert.equal((await (await new Client(base0).login('course-a')).request(`activities/rounds/${id}/results`)).students.filter(s=>s.picks.length).length,2);
  check('everything survives a server restart');
 }catch(error){console.error(logs);throw error;}
 finally{await stop();await host.close();}

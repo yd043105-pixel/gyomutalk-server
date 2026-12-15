@@ -171,7 +171,7 @@ app.Use(async (context, next) =>
         var limit = context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
         if (limit is { IsReadOnly: false }) limit.MaxRequestBodySize = context.Request.Path.StartsWithSegments("/api/surveys") ? 524_288 : 131_072;
     }
-    if(context.Request.Path=="/api/timetable/import"||context.Request.Path.StartsWithSegments("/api/courses/students"))
+    if(context.Request.Path=="/api/timetable/import"||context.Request.Path.StartsWithSegments("/api/activities/students"))
     {
         var limit=context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
         if(limit is{IsReadOnly:false})limit.MaxRequestBodySize=12_582_912;

@@ -16,7 +16,7 @@ const fixture=path.join(root,'.test-data','screen-tour-'+randomUUID()),output=pa
 const password='Test-'+randomUUID(),personal='Personal-'+randomUUID();
 const listener=net.createServer();await new Promise(r=>listener.listen(0,'127.0.0.1',r));const address='http://127.0.0.1:'+listener.address().port;await new Promise(r=>listener.close(r));
 let logs='',ui;
-// 수강신청 talks to a local stand-in for Google that runs the generated script.
+// 특별활동 신청 talks to a local stand-in for Google that runs the generated script.
 const scriptPort=await new Promise(r=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p));});});
 const scriptHost=await startScriptHost(scriptPort);
 const server=spawn(sdk,[path.join(services,'src/SchoolMessenger.Server/bin/Debug/net10.0/SchoolMessenger.Server.dll'),'--urls',address],{cwd:services,windowsHide:true,env:{...process.env,ASPNETCORE_ENVIRONMENT:'Development',School__Name:'가상고등학교',School__DataDirectory:path.join(fixture,'server'),School__AdminPassword:password,Operations__AlertMailEnabled:'false',Courses__TestScriptUrl:scriptHost.url}});
@@ -105,22 +105,24 @@ try{
     bundles=[['1학년 선택 A',[lesson(0,0),lesson(1,0)]],['1학년 선택 B',[lesson(2,3),lesson(3,3)]],['2학년 선택 A',[lesson(6,1),lesson(7,1)]]];
   } finally { db.close(); }
   await seed('bundles',async()=>{for(const [name,members] of bundles)await admin.request('timetable/bundle-rules','POST',{id:randomUUID().replaceAll('-',''),name,members});});
-  // 수강신청: 2학년 6개 반 168명, 선택군 셋, 120명쯤 제출. The administrator holds the curriculum duty so the tour reaches it.
+  // 특별활동 신청: 1·2학년 6개 반씩 336명, 동아리 14개, 280명쯤 신청해 몇 활동은 다 참. The administrator holds the duty so the tour reaches it.
   await seed('courses',async()=>{
     await admin.request('admin/office/permissions','POST',{userId:admin.user.id,calendarManager:true,roomManager:true,courseManager:true});
-    scriptHost.load((await admin.request('courses/script')).code);await admin.request('courses/connect','POST',{url:scriptHost.url});
+    scriptHost.load((await admin.request('activities/script')).code);await admin.request('activities/connect','POST',{url:scriptHost.url});
     const family='김이박최정강조윤장임한오서신권황안송류홍',given=['가온','나래','다온','라엘','마루','바다','사랑','아라','자람','하늘','도윤','서아','이안','지우','하람','연우','시온','유나','주원','태오','예린','건우','수아','민재','채원','도하','윤슬','로운'];
-    const students=[];for(let c=1;c<=6;c++)for(let n=1;n<=28;n++)students.push({grade:2,classNo:c,number:n,name:family[(c*7+n)%family.length]+given[(n+c)%given.length]});
-    await admin.request('courses/students/import','POST',{grades:[2],students});
-    const groups=[{name:'선택군 1 (과학)',pick:2,semester:1,courses:['물리학','화학','역학과 에너지','화학 반응의 세계','융합과학 탐구']},{name:'선택군 2 (사회)',pick:2,semester:2,courses:['경제','정치','사회와 문화','세계사','윤리와 사상']},{name:'선택군 3 (교양)',pick:1,courses:['인간과 철학','논리와 사고','인간과 심리','진로와 직업']}];
-    const K={'물리학':['과학','일반선택'],'화학':['과학','일반선택'],'역학과 에너지':['과학','진로선택'],'화학 반응의 세계':['과학','진로선택'],'융합과학 탐구':['과학','융합선택'],'경제':['사회','진로선택'],'정치':['사회','진로선택'],'사회와 문화':['사회','일반선택'],'세계사':['사회','일반선택'],'윤리와 사상':['사회','진로선택'],'인간과 철학':['교양','진로선택'],'논리와 사고':['교양','진로선택'],'인간과 심리':['교양','진로선택'],'진로와 직업':['교양','일반선택']};groups.forEach(g=>g.kinds=Object.fromEntries(g.courses.filter(c=>K[c]).map(c=>[c,K[c]])));
-    const korea=new Date(Date.now()+9*3600000+10*86400000).toISOString().slice(0,10);
-    const round=await admin.request('courses/rounds','POST',{title:'2027학년도 3학년 선택과목 신청',grade:2,closes:korea,groups});
-    await admin.request('courses/rounds','POST',{title:'1학년 진로 선택 희망 조사(준비 중)',grade:2,closes:korea,groups:[groups[2]]});
-    await admin.request(`courses/rounds/${round.id}/publish`,'POST');
-    const links=await admin.request(`courses/rounds/${round.id}/links`);
-    links.forEach((l,i)=>{if(i%7===3||i%11===5)return;const pick=(g,k)=>g.courses.filter((_,j)=>(j+i*k)%g.courses.length<g.pick);scriptHost.context.submit(new URL(l.link).searchParams.get('t'),[pick(groups[0],1),pick(groups[1],2),pick(groups[2],3)]);});
-    await admin.request(`courses/rounds/${round.id}/refresh`,'POST');
+    const students=[];for(const g of [1,2])for(let c=1;c<=6;c++)for(let n=1;n<=28;n++)students.push({grade:g,classNo:c,number:n,name:family[(g*5+c*7+n)%family.length]+given[(n+c+g)%given.length]});
+    await admin.request('activities/students/import','POST',{grades:[1,2],students});
+    const names=['밴드','합창','댄스','연극','영상 제작','사진','로봇','코딩','과학 탐구','수학 탐구','독서 토론','영어 회화','보드게임','봉사'];
+    const notes={'밴드':'음악실 · 오디션 없음','로봇':'메이커실','봉사':'토요일 활동 포함'};
+    const at=minutes=>new Date(Date.now()+9*3600000+minutes*60000).toISOString().slice(0,16).replace('T',' ');
+    const activities=names.map((name,i)=>({name,note:notes[name]??'',seats:{'0':i<3?15:i===13?40:24}}));
+    const round=await admin.request('activities/rounds','POST',{title:'2027학년도 동아리 신청',grades:[1,2],opens:{'1':at(-90),'2':at(-60)},closes:at(10*24*60),max:1,activities});
+    await admin.request('activities/rounds','POST',{title:'2학기 방과후 신청(준비 중)',grades:[1,2],opens:{'1':at(3*24*60),'2':at(3*24*60)},closes:at(5*24*60),max:2,activities:activities.slice(0,6)});
+    await admin.request(`activities/rounds/${round.id}/publish`,'POST');
+    const ids=(await admin.request(`activities/rounds/${round.id}/results`)).round.activities.map(a=>a.id);
+    const links=await admin.request(`activities/rounds/${round.id}/links`);
+    links.forEach((l,i)=>{if(i%6===4)return;const token=new URL(l.link).searchParams.get('t');for(let k=0;k<4;k++)if(!scriptHost.context.take(round.id,token,ids[(i*5+k*3)%ids.length]).error)break;});
+    await admin.request(`activities/rounds/${round.id}/refresh`,'POST');
   });
   ui=spawn(sdk,[path.join(root,'src/SchoolMessenger.Desktop/bin/Debug/net10.0-windows/SchoolMessenger.dll'),'--verify-ui'],{cwd:root,windowsHide:true,env:{...process.env,SCHOOL_UI_SERVER:address,SCHOOL_UI_USER:'가상부장',SCHOOL_UI_PASSWORD:password,SCHOOL_UI_OUTPUT:path.join(output,'client-preview.png'),SCHOOL_UI_LOCALDIR:path.join(fixture,'client'),YY_SCREEN_TOUR:output}});
   let timeout;const code=await Promise.race([new Promise((resolve,reject)=>{ui.once('error',reject);ui.once('exit',resolve);}),new Promise(resolve=>{timeout=setTimeout(()=>resolve(-1),30*60000);})]);clearTimeout(timeout);

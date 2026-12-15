@@ -9,26 +9,29 @@ using SchoolMessenger.Shared;
 
 namespace SchoolMessenger.Server;
 
-// 수강신청: students choose electives through a personal link served by the school's own Google Apps Script web app.
-// The school server is the only side that talks to Google. Google gets random tokens and answers only: each student's
+// 특별활동 신청: first come, first served through a personal link served by the school's own Google Apps Script web app.
+// The school server is the only side that talks to Google. Google gets random tokens and seats only: each student's
 // name rides in their own link after #, which browsers never send to a server, and the page reads it from there.
+// The earlier subject selection (수강신청) kept its tables (CourseRounds, CourseLinks, CourseChoices); nothing reads them now.
 public static class CourseSelection
 {
-    public const int ScriptVersion = 1;
-    // Semester 0 means the group runs all year (or the school does not split it); 1 or 2 is the term its courses run in.
-    // Closed lists the courses the school dropped (폐강) after asking; they stay so earlier answers still read, but no one can pick them.
-    // Kinds gives a course its 교과(군) and 유형 ([area, type]) so students see them; courses without one show none.
-    public sealed record Group(string Name, int Pick, string[] Courses, int Semester = 0, string[]? Closed = null, Dictionary<string, string[]>? Kinds = null);
-    record Closing(int Group, string? Course, bool Closed);
+    // 2: the first-come activity sign-up. Schools paste the script again when this goes up.
+    public const int ScriptVersion = 2;
+    // Seats maps a grade ("1".."3") to its seats, or "0" to seats shared by every grade of the round.
+    public sealed record Activity(string? Id, string? Name, string? Note, Dictionary<string, int>? Seats);
     public sealed record StudentRow(int Grade, int ClassNo, int Number, string Name);
     record Roster(int[]? Grades, StudentRow[]? Students);
-    record RoundRequest(string? Title, int Grade, string? Closes, Group[]? Groups);
+    // Opens maps each grade to its opening minute and Closes is the closing minute, both "yyyy-MM-dd HH:mm" in Korea.
+    record RoundRequest(string? Title, int[]? Grades, Dictionary<string, string>? Opens, string? Closes, int Max, Activity[]? Activities);
+    record Seat(string? StudentId, string? Activity);
     record Connection(string? Url);
     record Paste(string? Text);
     sealed class CourseException(string message, int status = 400) : Exception(message) { public int Status { get; } = status; }
     static readonly HttpClient Google = new() { Timeout = TimeSpan.FromSeconds(90) };
     static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
     static readonly Regex ScriptUrl = new(@"^https://script\.google\.com/macros/s/[A-Za-z0-9_-]{20,200}/exec$", RegexOptions.CultureInvariant);
+    static readonly Regex ActivityId = new(@"^a[0-9]{1,4}$", RegexOptions.CultureInvariant);
+    static readonly TimeSpan Korea = TimeSpan.FromHours(9);
     static string User(HttpContext c) => c.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
     static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     static string Random64(int bytes) => Convert.ToBase64String(RandomNumberGenerator.GetBytes(bytes)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -38,16 +41,16 @@ public static class CourseSelection
         store.Execute("""
         CREATE TABLE IF NOT EXISTS CourseSettings(Id INTEGER PRIMARY KEY CHECK(Id=1),Secret TEXT NOT NULL,ScriptUrl TEXT NOT NULL DEFAULT '',ScriptVersion INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS CourseStudents(Id TEXT PRIMARY KEY,Grade INTEGER NOT NULL,ClassNo INTEGER NOT NULL,Number INTEGER NOT NULL,Name TEXT NOT NULL,UNIQUE(Grade,ClassNo,Number));
-        CREATE TABLE IF NOT EXISTS CourseRounds(Id TEXT PRIMARY KEY,Title TEXT NOT NULL,Grade INTEGER NOT NULL,Closes INTEGER NOT NULL,Groups TEXT NOT NULL,CreatedAt INTEGER NOT NULL,PublishedAt INTEGER,PulledAt INTEGER);
-        CREATE TABLE IF NOT EXISTS CourseLinks(RoundId TEXT NOT NULL REFERENCES CourseRounds(Id) ON DELETE CASCADE,StudentId TEXT NOT NULL REFERENCES CourseStudents(Id) ON DELETE CASCADE,Token TEXT NOT NULL UNIQUE,PRIMARY KEY(RoundId,StudentId));
-        CREATE TABLE IF NOT EXISTS CourseChoices(RoundId TEXT NOT NULL,StudentId TEXT NOT NULL,Picks TEXT NOT NULL,SubmittedAt INTEGER NOT NULL,PRIMARY KEY(RoundId,StudentId),FOREIGN KEY(RoundId,StudentId) REFERENCES CourseLinks(RoundId,StudentId) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS ActivityRounds(Id TEXT PRIMARY KEY,Title TEXT NOT NULL,Grades TEXT NOT NULL,Opens TEXT NOT NULL,Closes INTEGER NOT NULL,MaxPicks INTEGER NOT NULL,Activities TEXT NOT NULL,CreatedAt INTEGER NOT NULL,PublishedAt INTEGER,PulledAt INTEGER);
+        CREATE TABLE IF NOT EXISTS ActivityLinks(RoundId TEXT NOT NULL REFERENCES ActivityRounds(Id) ON DELETE CASCADE,StudentId TEXT NOT NULL REFERENCES CourseStudents(Id) ON DELETE CASCADE,Token TEXT NOT NULL UNIQUE,PRIMARY KEY(RoundId,StudentId));
+        CREATE TABLE IF NOT EXISTS ActivityPicks(RoundId TEXT NOT NULL,StudentId TEXT NOT NULL,ActivityId TEXT NOT NULL,At INTEGER NOT NULL,PRIMARY KEY(RoundId,StudentId,ActivityId),FOREIGN KEY(RoundId,StudentId) REFERENCES ActivityLinks(RoundId,StudentId) ON DELETE CASCADE);
         """);
         store.Execute("INSERT OR IGNORE INTO CourseSettings(Id,Secret) VALUES(1,$secret)", ("$secret", Random64(32)));
         if (!store.Query("PRAGMA table_info(OfficePermissions)", r => r.GetString(1)).Contains("CourseManager"))
             store.Execute("ALTER TABLE OfficePermissions ADD COLUMN CourseManager INTEGER NOT NULL DEFAULT 0");
     }
 
-    // The curriculum duty alone opens this menu; being an administrator does not, since the results name students.
+    // The sign-up duty alone opens this menu; being an administrator does not, since the results name students.
     public static bool Manager(SqliteConnection db, SqliteTransaction? tx, string id)
     {
         using var c = Store.Command(db, "SELECT 1 FROM Users u JOIN OfficePermissions p ON p.UserId=u.Id WHERE u.Id=$id AND u.Active=1 AND p.CourseManager=1", tx, ("$id", id));
@@ -62,8 +65,8 @@ public static class CourseSelection
         {
             try
             {
-                using (var db = store.Open()) if (!Manager(db, null, User(c))) return Results.Json(new { error = "교육과정 담당 권한이 필요합니다. 관리자에게 요청하세요." }, statusCode: 403);
-                if (!Enabled()) return Results.Json(new { error = "관리자가 수강신청 기능을 꺼 두었습니다." }, statusCode: 403);
+                using (var db = store.Open()) if (!Manager(db, null, User(c))) return Results.Json(new { error = "특별활동 신청 담당 권한이 필요합니다. 관리자에게 요청하세요." }, statusCode: 403);
+                if (!Enabled()) return Results.Json(new { error = "관리자가 특별활동 신청 기능을 꺼 두었습니다." }, statusCode: 403);
                 var value = await action();
                 return value is IResult result ? result : Results.Ok(value ?? new { ok = true });
             }
@@ -71,15 +74,16 @@ public static class CourseSelection
             catch (FilePolicyException e) { return Results.Json(new { error = e.Message }, statusCode: e.Status); }
         }
         // A handler taking only HttpContext would be read as a plain RequestDelegate and its result dropped, hence the unused token.
-        api.MapGet("/courses/access", (HttpContext c) => { using var db = store.Open(); return Results.Ok(new { manager = Manager(db, null, User(c)) && Enabled() }); });
-        api.MapGet("/courses/setup", (HttpContext c, CancellationToken _) => Guard(c, () =>
+        // The routes are new (activities, not courses), so a program from before the change hides the menu instead of misreading answers.
+        api.MapGet("/activities/access", (HttpContext c) => { using var db = store.Open(); return Results.Ok(new { manager = Manager(db, null, User(c)) && Enabled() }); });
+        api.MapGet("/activities/setup", (HttpContext c, CancellationToken _) => Guard(c, () =>
         {
             var (url, _, version) = Settings(store);
             var grades = store.Query("SELECT Grade,COUNT(*) FROM CourseStudents GROUP BY Grade ORDER BY Grade", r => new { grade = r.GetInt32(0), count = r.GetInt32(1) });
             return Task.FromResult<object?>(new { connected = url.Length > 0, scriptUrl = url, scriptCurrent = version == ScriptVersion, grades });
         }));
-        api.MapGet("/courses/script", (HttpContext c, CancellationToken _) => Guard(c, () => Task.FromResult<object?>(new { code = Script(Settings(store).Secret), version = ScriptVersion })));
-        api.MapPost("/courses/connect", (Connection request, HttpContext c) => Guard(c, async () =>
+        api.MapGet("/activities/script", (HttpContext c, CancellationToken _) => Guard(c, () => Task.FromResult<object?>(new { code = Script(Settings(store).Secret), version = ScriptVersion })));
+        api.MapPost("/activities/connect", (Connection request, HttpContext c) => Guard(c, async () =>
         {
             var url = (request.Url ?? "").Trim();
             // Development checks point at a local stand-in for Google; a school server only accepts the Apps Script address.
@@ -87,13 +91,13 @@ public static class CourseSelection
             var answer = await Call(store, review, new { action = "ping" }, url);
             var version = answer.TryGetProperty("version", out var v) && v.TryGetInt32(out var n) ? n : 0;
             store.Execute("UPDATE CourseSettings SET ScriptUrl=$url,ScriptVersion=$version WHERE Id=1", ("$url", url), ("$version", version));
-            Audit(store, c, "course.connect", "google");
+            Audit(store, c, "activity.connect", "google");
             return new { ok = true, scriptCurrent = version == ScriptVersion };
         }));
 
-        api.MapGet("/courses/students", (HttpContext c, CancellationToken _) => Guard(c, () => Task.FromResult<object?>(Students(store))));
+        api.MapGet("/activities/students", (HttpContext c, CancellationToken _) => Guard(c, () => Task.FromResult<object?>(Students(store))));
         // Reading only shows what a file holds; nothing is saved until the teacher confirms with /import.
-        api.MapPost("/courses/students/read", (HttpContext c, CancellationToken _) => Guard(c, async () =>
+        api.MapPost("/activities/students/read", (HttpContext c, CancellationToken _) => Guard(c, async () =>
         {
             if (c.Request.HasFormContentType)
             {
@@ -115,7 +119,7 @@ public static class CourseSelection
             if (paste?.Text is not { Length: > 0 and <= 500_000 } text) throw new CourseException("엑셀에서 명단을 머리글(학년·반·번호·성명)까지 복사해 붙여넣으세요.");
             return RosterReader.Read([RosterReader.Text(text)]);
         }));
-        api.MapPost("/courses/students/import", (Roster request, HttpContext c) => Guard(c, async () =>
+        api.MapPost("/activities/students/import", (Roster request, HttpContext c) => Guard(c, async () =>
         {
             var rows = request.Students ?? []; var grades = (request.Grades ?? []).Distinct().ToArray();
             if (rows.Length is 0 or > 3000 || grades.Length == 0 || rows.Any(r => !grades.Contains(r.Grade) || !Valid(r)) || rows.DistinctBy(r => (r.Grade, r.ClassNo, r.Number)).Count() != rows.Length)
@@ -128,77 +132,84 @@ public static class CourseSelection
                 using var r = q.ExecuteReader(); while (r.Read()) existing.Add((r.GetString(0), new(r.GetInt32(1), r.GetInt32(2), r.GetInt32(3), r.GetString(4))));
             }
             var incoming = rows.Select(r => r with { Name = r.Name.Trim() }).ToHashSet();
-            // A student found again with the same class, number and name keeps their links and answers.
+            // A student found again with the same class, number and name keeps their links and seats.
             foreach (var gone in existing.Where(e => !incoming.Contains(e.Row))) { using var d = Store.Command(db, "DELETE FROM CourseStudents WHERE Id=$id", tx, ("$id", gone.Id)); d.ExecuteNonQuery(); }
             var kept = existing.Select(e => e.Row).ToHashSet();
             foreach (var row in incoming.Where(r => !kept.Contains(r))) Insert(db, tx, row);
-            StaffAccounts.Audit(db, tx, User(c), "course.roster", string.Join(",", grades)); tx.Commit();
+            StaffAccounts.Audit(db, tx, User(c), "activity.roster", string.Join(",", grades)); tx.Commit();
             var result = new { ok = true, added = incoming.Count(r => !kept.Contains(r)), removed = existing.Count(e => !incoming.Contains(e.Row)) };
             await Resync(store, review, grades);
             return result;
         }));
-        api.MapPost("/courses/students", (StudentRow request, HttpContext c) => Guard(c, async () =>
+        api.MapPost("/activities/students", (StudentRow request, HttpContext c) => Guard(c, async () =>
         {
             var row = request with { Name = (request.Name ?? "").Trim() };
             if (!Valid(row)) throw new CourseException("학년(1~3)·반·번호·이름을 확인하세요.");
             using var db = store.Open(); using var tx = db.BeginTransaction(deferred: false);
             try { Insert(db, tx, row); } catch (SqliteException e) when (e.SqliteErrorCode == 19) { throw new CourseException($"{row.Grade}학년 {row.ClassNo}반 {row.Number}번 학생이 이미 있습니다.", 409); }
-            StaffAccounts.Audit(db, tx, User(c), "course.student.add", $"{row.Grade}-{row.ClassNo}-{row.Number}"); tx.Commit();
+            StaffAccounts.Audit(db, tx, User(c), "activity.student.add", $"{row.Grade}-{row.ClassNo}-{row.Number}"); tx.Commit();
             await Resync(store, review, [row.Grade]);
             return null;
         }));
-        api.MapPost("/courses/students/{id}/delete", (string id, HttpContext c) => Guard(c, async () =>
+        api.MapPost("/activities/students/{id}/delete", (string id, HttpContext c) => Guard(c, async () =>
         {
             var grade = store.Query("SELECT Grade FROM CourseStudents WHERE Id=$id", r => r.GetInt32(0), ("$id", id));
             using var db = store.Open(); using var tx = db.BeginTransaction(deferred: false);
             using (var d = Store.Command(db, "DELETE FROM CourseStudents WHERE Id=$id", tx, ("$id", id))) if (d.ExecuteNonQuery() != 1) throw new CourseException("이미 지워진 학생입니다.", 404);
-            StaffAccounts.Audit(db, tx, User(c), "course.student.delete", id); tx.Commit();
+            StaffAccounts.Audit(db, tx, User(c), "activity.student.delete", id); tx.Commit();
             await Resync(store, review, [.. grade]);
             return null;
         }));
 
-        api.MapGet("/courses/rounds", (HttpContext c, CancellationToken _) => Guard(c, () => Task.FromResult<object?>(store.Query("""
-            SELECT r.Id,r.Title,r.Grade,r.Closes,r.PublishedAt,r.PulledAt,
-              (SELECT COUNT(*) FROM CourseStudents s WHERE s.Grade=r.Grade),
-              (SELECT COUNT(*) FROM CourseChoices h JOIN CourseStudents s ON s.Id=h.StudentId WHERE h.RoundId=r.Id AND s.Grade=r.Grade)
-            FROM CourseRounds r ORDER BY r.CreatedAt DESC
-            """, r => new { id = r.GetString(0), title = r.GetString(1), grade = r.GetInt32(2), closes = r.GetInt64(3), publishedAt = r.IsDBNull(4) ? (long?)null : r.GetInt64(4), pulledAt = r.IsDBNull(5) ? (long?)null : r.GetInt64(5), students = r.GetInt32(6), submitted = r.GetInt32(7) }))));
-        api.MapPost("/courses/rounds", (RoundRequest request, HttpContext c) => Guard(c, () => SaveRound(store, review, c, request, null)));
-        api.MapPost("/courses/rounds/{id}", (string id, RoundRequest request, HttpContext c) => Guard(c, () => SaveRound(store, review, c, request, id)));
-        api.MapPost("/courses/rounds/{id}/delete", (string id, HttpContext c) => Guard(c, async () =>
+        api.MapGet("/activities/rounds", (HttpContext c, CancellationToken _) => Guard(c, () => Task.FromResult<object?>(Rounds(store).Select(r => new
+        {
+            id = r.Id, title = r.Title, grades = r.Grades, opens = r.Opens, closes = r.Closes, max = r.Max, publishedAt = r.PublishedAt, pulledAt = r.PulledAt,
+            students = store.Query($"SELECT COUNT(*) FROM CourseStudents WHERE Grade IN ({string.Join(",", r.Grades)})", q => q.GetInt32(0))[0],
+            signed = store.Query("SELECT COUNT(DISTINCT StudentId) FROM ActivityPicks WHERE RoundId=$id", q => q.GetInt32(0), ("$id", r.Id))[0],
+            seats = r.Activities.Sum(a => a.Seats!.Values.Sum()),
+        }).ToArray())));
+        api.MapPost("/activities/rounds", (RoundRequest request, HttpContext c) => Guard(c, () => SaveRound(store, review, c, request, null)));
+        api.MapPost("/activities/rounds/{id}", (string id, RoundRequest request, HttpContext c) => Guard(c, () => SaveRound(store, review, c, request, id)));
+        api.MapPost("/activities/rounds/{id}/delete", (string id, HttpContext c) => Guard(c, async () =>
         {
             var round = Round(store, id);
             // Taking the round off Google first means no link keeps working for a round that is gone here.
             if (round.PublishedAt is not null) await Call(store, review, new { action = "remove", round = id });
-            store.Execute("DELETE FROM CourseRounds WHERE Id=$id", ("$id", id)); Audit(store, c, "course.round.delete", id);
+            store.Execute("DELETE FROM ActivityRounds WHERE Id=$id", ("$id", id)); Audit(store, c, "activity.round.delete", id);
             return null;
         }));
-        api.MapPost("/courses/rounds/{id}/publish", (string id, HttpContext c) => Guard(c, async () =>
+        api.MapPost("/activities/rounds/{id}/publish", (string id, HttpContext c) => Guard(c, async () =>
         {
-            var count = await Publish(store, review, id); Audit(store, c, "course.round.publish", id);
+            var count = await Publish(store, review, id); Audit(store, c, "activity.round.publish", id);
             return new { ok = true, students = count };
         }));
-        // 폐강 (or taking it back): the course stays on the list but no one can pick it; students who had it pick again.
-        api.MapPost("/courses/rounds/{id}/closed", (string id, Closing request, HttpContext c) => Guard(c, async () =>
+        api.MapPost("/activities/rounds/{id}/refresh", (string id, HttpContext c) => Guard(c, async () => { await Pull(store, review, id); return Summary(store, id); }));
+        api.MapGet("/activities/rounds/{id}/results", (string id, HttpContext c) => Guard(c, () => Task.FromResult<object?>(Summary(store, id))));
+        // The duty teacher puts a student in (a returning member, a special case) or takes one out; the seat counts like any other.
+        api.MapPost("/activities/rounds/{id}/add", (string id, Seat request, HttpContext c) => Guard(c, () => Teacher(store, review, c, id, request, true)));
+        api.MapPost("/activities/rounds/{id}/drop", (string id, Seat request, HttpContext c) => Guard(c, () => Teacher(store, review, c, id, request, false)));
+        // 폐강: the activity leaves the round with every seat in it, so its students can pick another before the deadline.
+        api.MapPost("/activities/rounds/{id}/cancel", (string id, Seat request, HttpContext c) => Guard(c, async () =>
         {
             var round = Round(store, id);
-            if (request.Group < 0 || request.Group >= round.Groups.Length || !round.Groups[request.Group].Courses.Contains(request.Course)) throw new CourseException("없는 과목입니다. 화면을 새로 고치세요.", 404);
-            var group = round.Groups[request.Group]; var closed = (group.Closed ?? []).Where(x => x != request.Course).ToList();
-            if (request.Closed) closed.Add(request.Course!);
-            if (group.Courses.Length - closed.Count < group.Pick) throw new CourseException($"{group.Name}: 남은 과목이 고를 과목 수({group.Pick})보다 적어져 폐강할 수 없습니다. ‘수정’에서 고를 과목 수를 줄이세요.", 409);
-            var groups = round.Groups.Select((g, i) => i == request.Group ? g with { Closed = [.. closed] } : g).ToArray();
-            store.Execute("UPDATE CourseRounds SET Groups=$groups WHERE Id=$id", ("$id", id), ("$groups", JsonSerializer.Serialize(groups, Web)));
-            if (round.PublishedAt is not null) await Publish(store, review, id);
-            Audit(store, c, request.Closed ? "course.round.close-course" : "course.round.open-course", id);
-            return new { ok = true };
+            var left = round.Activities.Where(a => a.Id != request.Activity).ToArray();
+            if (left.Length == round.Activities.Length) throw new CourseException("없는 활동입니다. 화면을 새로 고치세요.", 404);
+            if (left.Length == 0) throw new CourseException("남은 활동이 없게 됩니다. 신청 자체를 지우세요.");
+            void Save(Activity[] activities) => store.Execute("UPDATE ActivityRounds SET Activities=$a WHERE Id=$id", ("$a", JsonSerializer.Serialize(activities, Web)), ("$id", id));
+            Save(left);
+            if (round.PublishedAt is not null)
+            {
+                try { await Publish(store, review, id); } catch { Save(round.Activities); throw; }
+                await Pull(store, review, id);
+            }
+            Audit(store, c, "activity.cancel", id + ":" + request.Activity);
+            return Summary(store, id);
         }));
-        api.MapPost("/courses/rounds/{id}/refresh", (string id, HttpContext c) => Guard(c, async () => { await Pull(store, review, id); return Summary(store, id); }));
-        api.MapGet("/courses/rounds/{id}/results", (string id, HttpContext c) => Guard(c, () => Task.FromResult<object?>(Summary(store, id))));
-        api.MapGet("/courses/rounds/{id}/links", (string id, HttpContext c) => Guard(c, () =>
+        api.MapGet("/activities/rounds/{id}/links",(string id, HttpContext c) => Guard(c, () =>
         {
             var url = Settings(store).Url;
-            return Task.FromResult<object?>(store.Query("SELECT s.Grade,s.ClassNo,s.Number,s.Name,l.Token FROM CourseLinks l JOIN CourseStudents s ON s.Id=l.StudentId JOIN CourseRounds r ON r.Id=l.RoundId WHERE l.RoundId=$id AND s.Grade=r.Grade ORDER BY s.ClassNo,s.Number",
-                r => new { grade = r.GetInt32(0), classNo = r.GetInt32(1), number = r.GetInt32(2), name = r.GetString(3), link = url + "?t=" + r.GetString(4) + "#" + Me(r.GetInt32(0), r.GetInt32(1), r.GetInt32(2), r.GetString(3)) }, ("$id", id)));
+            return Task.FromResult<object?>(store.Query("SELECT s.Grade,s.ClassNo,s.Number,s.Name,l.Token FROM ActivityLinks l JOIN CourseStudents s ON s.Id=l.StudentId WHERE l.RoundId=$id ORDER BY s.Grade,s.ClassNo,s.Number",
+                r => new { grade = r.GetInt32(0), classNo = r.GetInt32(1), number = r.GetInt32(2), name = r.GetString(3), link = Link(url, id, r.GetString(4), r.GetInt32(0), r.GetInt32(1), r.GetInt32(2), r.GetString(3)) }, ("$id", id)));
         }));
     }
 
@@ -223,126 +234,148 @@ public static class CourseSelection
         return reader.ReadToEnd().Replace("__SECRET__", secret).Replace("__VERSION__", ScriptVersion.ToString(CultureInfo.InvariantCulture));
     }
 
-    sealed record RoundRow(string Id, string Title, int Grade, long Closes, Group[] Groups, long? PublishedAt);
-    static RoundRow Round(Store store, string id) =>
-        store.Query("SELECT Id,Title,Grade,Closes,Groups,PublishedAt FROM CourseRounds WHERE Id=$id", r => new RoundRow(r.GetString(0), r.GetString(1), r.GetInt32(2), r.GetInt64(3), JsonSerializer.Deserialize<Group[]>(r.GetString(4), Web)!, r.IsDBNull(5) ? null : r.GetInt64(5)), ("$id", id)).FirstOrDefault()
+    sealed record RoundRow(string Id, string Title, int[] Grades, Dictionary<string, long> Opens, long Closes, int Max, Activity[] Activities, long? PublishedAt, long? PulledAt);
+    const string RoundColumns = "Id,Title,Grades,Opens,Closes,MaxPicks,Activities,PublishedAt,PulledAt";
+    static RoundRow Read(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), JsonSerializer.Deserialize<int[]>(r.GetString(2))!, JsonSerializer.Deserialize<Dictionary<string, long>>(r.GetString(3))!,
+        r.GetInt64(4), r.GetInt32(5), JsonSerializer.Deserialize<Activity[]>(r.GetString(6), Web)!, r.IsDBNull(7) ? null : r.GetInt64(7), r.IsDBNull(8) ? null : r.GetInt64(8));
+    static List<RoundRow> Rounds(Store store) => store.Query($"SELECT {RoundColumns} FROM ActivityRounds ORDER BY CreatedAt DESC", Read);
+    static RoundRow Round(Store store, string id) => store.Query($"SELECT {RoundColumns} FROM ActivityRounds WHERE Id=$id", Read, ("$id", id)).FirstOrDefault()
         ?? throw new CourseException("지워졌거나 없는 신청입니다.", 404);
+    static long Minute(string? text, string what) =>
+        DateTime.TryParseExact(text, "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var at) ? new DateTimeOffset(at, Korea).ToUnixTimeMilliseconds() : throw new CourseException(what + "을 고르세요.");
+    static string Clock(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).ToOffset(Korea).ToString("M월 d일 HH:mm", CultureInfo.GetCultureInfo("ko-KR"));
+    // What Google keeps of a round: the rule for every seat, nothing about students.
+    static object Wire(RoundRow r) => new { id = r.Id, title = r.Title, opens = r.Opens, closes = r.Closes, max = r.Max, acts = r.Activities.Select(a => new { id = a.Id, name = a.Name, note = a.Note ?? "", seats = a.Seats }) };
 
     static async Task<object?> SaveRound(Store store, DeploymentReview review, HttpContext c, RoundRequest request, string? id)
     {
         var title = (request.Title ?? "").Trim();
         if (title.Length is 0 or > 80) throw new CourseException("신청 이름을 80자 안으로 적으세요.");
-        if (request.Grade is < 1 or > 3) throw new CourseException("신청할 학년을 고르세요.");
-        if (!DateOnly.TryParseExact(request.Closes, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)) throw new CourseException("마감일을 고르세요.");
-        // A round closes when that day ends in Korea.
-        var closes = new DateTimeOffset(day.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(9)).ToUnixTimeMilliseconds();
+        var grades = (request.Grades ?? []).Distinct().Order().ToArray();
+        if (grades.Length == 0 || grades.Any(g => g is < 1 or > 3)) throw new CourseException("신청하는 학년을 고르세요.");
+        var opens = grades.ToDictionary(g => g.ToString(CultureInfo.InvariantCulture), g => Minute(request.Opens?.GetValueOrDefault(g.ToString(CultureInfo.InvariantCulture)), $"{g}학년 시작 시각"));
+        var closes = Minute(request.Closes, "마감 시각");
+        if (opens.Values.Any(o => o >= closes)) throw new CourseException("마감 시각은 시작 시각보다 뒤여야 합니다.");
+        if (request.Max is < 1 or > 10) throw new CourseException("한 학생이 신청할 수 있는 개수는 1~10개입니다.");
         var prior = id is null ? null : Round(store, id);
-        var groups = (request.Groups ?? []).Select(g =>
+        var used = (prior?.Activities ?? []).Select(a => a.Id!).ToHashSet();
+        var next = used.Select(x => int.Parse(x[1..], CultureInfo.InvariantCulture)).DefaultIfEmpty(0).Max();
+        var activities = new List<Activity>();
+        foreach (var a in request.Activities ?? [])
         {
-            var name = (g.Name ?? "").Trim(); var courses = (g.Courses ?? []).Select(x => (x ?? "").Trim()).Where(x => x.Length > 0).ToArray();
-            // A form that does not mention closed courses keeps the ones already closed.
-            var closed = (g.Closed ?? prior?.Groups.FirstOrDefault(p => p.Name == name)?.Closed ?? []).Where(courses.Contains).Distinct().ToArray();
-            var kinds = (g.Kinds ?? prior?.Groups.FirstOrDefault(p => p.Name == name)?.Kinds ?? new Dictionary<string, string[]>()).Where(k => courses.Contains(k.Key))
-                .ToDictionary(k => k.Key, k => (k.Value ?? []).Concat(["", ""]).Take(2).Select(x => (x ?? "").Trim()).Select(x => x.Length > 20 ? x[..20] : x).ToArray());
-            return new Group(name, g.Pick, courses, g.Semester, closed, kinds.Count == 0 ? null : kinds);
-        }).ToArray();
-        if (groups.Length is 0 or > 20) throw new CourseException("선택군을 하나 이상 만드세요.");
-        foreach (var g in groups)
-        {
-            if (g.Name.Length is 0 or > 40) throw new CourseException("선택군 이름을 40자 안으로 적으세요.");
-            if (g.Courses.Length is 0 or > 40 || g.Courses.Any(x => x.Length > 60) || g.Courses.Distinct().Count() != g.Courses.Length) throw new CourseException($"{g.Name}: 과목을 한 줄에 하나씩, 겹치지 않게 적으세요.");
-            if (g.Pick < 1 || g.Pick > g.Courses.Length) throw new CourseException($"{g.Name}: 고를 과목 수는 1부터 과목 수({g.Courses.Length})까지입니다.");
-            if (g.Semester is < 0 or > 2) throw new CourseException($"{g.Name}: 학기를 고르세요.");
-            if (g.Courses.Length - g.Closed!.Length < g.Pick) throw new CourseException($"{g.Name}: 폐강한 과목을 빼면 남은 과목이 고를 과목 수({g.Pick})보다 적습니다.");
+            var name = (a.Name ?? "").Trim(); var note = (a.Note ?? "").Trim();
+            if (name.Length is 0 or > 40 || name.Any(char.IsControl)) throw new CourseException("활동 이름을 40자 안으로 적으세요.");
+            if (note.Length > 60 || note.Any(char.IsControl)) throw new CourseException($"{name}: 설명은 60자 안으로 적으세요.");
+            // Either one number shared by every grade ("0"), or one per grade of the round.
+            var seats = a.Seats ?? [];
+            var split = !seats.ContainsKey("0");
+            var clean = split ? grades.ToDictionary(g => g.ToString(CultureInfo.InvariantCulture), g => seats.GetValueOrDefault(g.ToString(CultureInfo.InvariantCulture))) : new Dictionary<string, int> { ["0"] = seats["0"] };
+            if (clean.Values.Any(n => n is < 0 or > 999) || clean.Values.Sum() == 0) throw new CourseException($"{name}: 정원을 1~999명으로 적으세요." + (split ? " 학년마다 나눌 때는 받지 않는 학년만 0으로 둡니다." : ""));
+            var kept = a.Id is { } given && ActivityId.IsMatch(given) && used.Contains(given) && activities.All(x => x.Id != given) ? given : "a" + (++next).ToString(CultureInfo.InvariantCulture);
+            activities.Add(new Activity(kept, name, note.Length == 0 ? null : note, clean));
         }
-        if (groups.Select(g => g.Name).Distinct().Count() != groups.Length) throw new CourseException("선택군 이름이 겹칩니다.");
-        var json = JsonSerializer.Serialize(groups, Web);
-        if (id is null)
+        if (activities.Count is 0 or > 50) throw new CourseException("활동을 1~50개 넣으세요.");
+        if (activities.Select(a => a.Name).Distinct().Count() != activities.Count) throw new CourseException("활동 이름이 겹칩니다.");
+        var row = new RoundRow(id ?? Guid.NewGuid().ToString("N"), title, grades, opens, closes, request.Max, [.. activities], prior?.PublishedAt, prior?.PulledAt);
+        // Google keeps a round in one value of at most 9KB.
+        if (Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(Wire(row), Web)) > 8000) throw new CourseException("활동이 너무 많거나 설명이 깁니다. 설명을 줄이거나 신청을 둘로 나누세요.");
+        if (prior?.PublishedAt is not null)
         {
-            id = Guid.NewGuid().ToString("N");
-            store.Execute("INSERT INTO CourseRounds(Id,Title,Grade,Closes,Groups,CreatedAt) VALUES($id,$t,$g,$c,$groups,$now)", ("$id", id), ("$t", title), ("$g", request.Grade), ("$c", closes), ("$groups", json), ("$now", Now));
+            // Seats already taken decide what may change: the latest seats are fetched first so the check is against Google, not an old copy.
+            await Pull(store, review, prior.Id);
+            var taken = store.Query("SELECT p.ActivityId,s.Grade,COUNT(*) FROM ActivityPicks p JOIN CourseStudents s ON s.Id=p.StudentId WHERE p.RoundId=$id GROUP BY p.ActivityId,s.Grade", r => (Act: r.GetString(0), Grade: r.GetInt32(1), Count: r.GetInt32(2)), ("$id", prior.Id));
+            foreach (var group in taken.GroupBy(t => t.Act))
+            {
+                var name = prior.Activities.First(a => a.Id == group.Key).Name;
+                var now = activities.FirstOrDefault(a => a.Id == group.Key) ?? throw new CourseException($"{name}에 이미 신청한 학생이 있어 뺄 수 없습니다. 학생을 먼저 빼거나 정원만 바꾸세요.", 409);
+                foreach (var t in group.Where(t => !grades.Contains(t.Grade))) throw new CourseException($"{t.Grade}학년 학생이 이미 신청해 {t.Grade}학년을 뺄 수 없습니다.", 409);
+                if (now.Seats!.TryGetValue("0", out var shared) ? shared < group.Sum(t => t.Count) : group.Any(t => now.Seats.GetValueOrDefault(t.Grade.ToString(CultureInfo.InvariantCulture)) < t.Count))
+                    throw new CourseException($"{now.Name}: 이미 신청한 학생 수보다 정원을 줄일 수 없습니다.", 409);
+            }
         }
-        else
-        {
-            var before = prior!;
-            // Answers were checked against the old courses; a changed course list asks students again. The term only sorts the results, so it may change.
-            static string Choices(Group[] list) => JsonSerializer.Serialize(list.Select(g => g with { Semester = 0, Closed = null, Kinds = null }), Web);
-            if (before.PublishedAt is not null && (before.Grade != request.Grade || Choices(before.Groups) != Choices(groups)) && store.Query("SELECT 1 FROM CourseChoices WHERE RoundId=$id LIMIT 1", r => 1, ("$id", id)).Count > 0)
-                throw new CourseException("이미 제출한 학생이 있어 학년·선택군·과목은 바꿀 수 없습니다. 신청 이름·마감일·학기만 바꾸거나, 새 신청을 만드세요.", 409);
-            store.Execute("UPDATE CourseRounds SET Title=$t,Grade=$g,Closes=$c,Groups=$groups WHERE Id=$id", ("$id", id), ("$t", title), ("$g", request.Grade), ("$c", closes), ("$groups", json));
-            if (before.PublishedAt is not null) await Publish(store, review, id);
-        }
-        Audit(store, c, "course.round.save", id);
-        return new { id };
+        var values = new (string, object?)[] { ("$id", row.Id), ("$t", title), ("$g", JsonSerializer.Serialize(grades)), ("$o", JsonSerializer.Serialize(opens)), ("$c", closes), ("$m", request.Max), ("$a", JsonSerializer.Serialize(row.Activities, Web)), ("$now", Now) };
+        if (prior is null) store.Execute("INSERT INTO ActivityRounds(Id,Title,Grades,Opens,Closes,MaxPicks,Activities,CreatedAt) VALUES($id,$t,$g,$o,$c,$m,$a,$now)", values);
+        else store.Execute("UPDATE ActivityRounds SET Title=$t,Grades=$g,Opens=$o,Closes=$c,MaxPicks=$m,Activities=$a WHERE Id=$id", values);
+        if (prior?.PublishedAt is not null) await Publish(store, review, row.Id);
+        Audit(store, c, "activity.round.save", row.Id);
+        return new { id = row.Id };
     }
 
-    // Every student of the grade gets a link once; sending again keeps the links already handed out.
-    // A roster change reaches the links already sent, so a student taken off loses their link and answer on Google too.
+    // Every student of the round's grades gets a link once; sending again keeps the links already handed out.
+    // A roster change reaches the links already sent, so a student taken off loses their link and seat on Google too.
     static async Task Resync(Store store, DeploymentReview review, int[] grades)
     {
-        var rounds = store.Query("SELECT Id,Grade FROM CourseRounds WHERE PublishedAt IS NOT NULL", r => (Id: r.GetString(0), Grade: r.GetInt32(1)));
-        foreach (var round in rounds.Where(r => grades.Contains(r.Grade)))
+        foreach (var round in Rounds(store).Where(r => r.PublishedAt is not null && r.Grades.Intersect(grades).Any()))
         {
-            if (store.Query("SELECT 1 FROM CourseStudents WHERE Grade=$g LIMIT 1", r => 1, ("$g", round.Grade)).Count > 0) { await Publish(store, review, round.Id); continue; }
+            if (store.Query($"SELECT 1 FROM CourseStudents WHERE Grade IN ({string.Join(",", round.Grades)}) LIMIT 1", r => 1).Count > 0) { await Publish(store, review, round.Id); continue; }
             await Call(store, review, new { action = "remove", round = round.Id });
-            store.Execute("UPDATE CourseRounds SET PublishedAt=NULL WHERE Id=$id", ("$id", round.Id));
+            store.Execute("UPDATE ActivityRounds SET PublishedAt=NULL WHERE Id=$id", ("$id", round.Id));
         }
     }
     static async Task<int> Publish(Store store, DeploymentReview review, string id)
     {
         var round = Round(store, id);
-        var students = store.Query("SELECT Id,Grade,ClassNo,Number,Name FROM CourseStudents WHERE Grade=$g ORDER BY ClassNo,Number", r => (Id: r.GetString(0), Row: new StudentRow(r.GetInt32(1), r.GetInt32(2), r.GetInt32(3), r.GetString(4))), ("$g", round.Grade));
-        if (students.Count == 0) throw new CourseException($"{round.Grade}학년 학생 명단이 없습니다. ‘학생 명단’에서 먼저 올리세요.");
-        foreach (var s in students) store.Execute("INSERT OR IGNORE INTO CourseLinks VALUES($r,$s,$t)", ("$r", id), ("$s", s.Id), ("$t", Random64(16)));
-        var tokens = store.Query("SELECT l.Token FROM CourseLinks l JOIN CourseStudents s ON s.Id=l.StudentId WHERE l.RoundId=$r AND s.Grade=$g", r => r.GetString(0), ("$r", id), ("$g", round.Grade));
-        await Call(store, review, new { action = "publish", round = new { id, title = round.Title, closes = round.Closes, groups = round.Groups }, students = tokens });
-        store.Execute("UPDATE CourseRounds SET PublishedAt=$now WHERE Id=$id", ("$now", Now), ("$id", id));
+        var students = store.Query($"SELECT Id,Grade FROM CourseStudents WHERE Grade IN ({string.Join(",", round.Grades)})", r => (Id: r.GetString(0), Grade: r.GetInt32(1)));
+        if (students.Count == 0) throw new CourseException($"{string.Join("·", round.Grades)}학년 학생 명단이 없습니다. ‘학생 명단’에서 먼저 올리세요.");
+        foreach (var s in students) store.Execute("INSERT OR IGNORE INTO ActivityLinks VALUES($r,$s,$t)", ("$r", id), ("$s", s.Id), ("$t", Random64(16)));
+        var pairs = store.Query($"SELECT l.Token,s.Grade FROM ActivityLinks l JOIN CourseStudents s ON s.Id=l.StudentId WHERE l.RoundId=$r AND s.Grade IN ({string.Join(",", round.Grades)})", r => new object[] { r.GetString(0), r.GetInt32(1) }, ("$r", id));
+        await Call(store, review, new { action = "publish", round = Wire(round), students = pairs });
+        store.Execute("UPDATE ActivityRounds SET PublishedAt=$now WHERE Id=$id", ("$now", Now), ("$id", id));
+        // Links of a grade taken off the round stay here unused; Google no longer knows them.
+        store.Execute($"DELETE FROM ActivityPicks WHERE RoundId=$r AND StudentId IN (SELECT Id FROM CourseStudents WHERE Grade NOT IN ({string.Join(",", round.Grades)}))", ("$r", id));
         return students.Count;
     }
     // Plain UTF-8 keeps Korean names short in the link; the text is base64 so nothing here reaches HTML unescaped.
     static readonly JsonSerializerOptions LinkJson = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     // What the student page shows at the top; it lives only in the link.
-    static string Me(int grade, int classNo, int number, string name) =>
-        Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { n = name, g = grade, c = classNo, no = number }, LinkJson))).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    static string Link(string url, string round, string token, int grade, int classNo, int number, string name) =>
+        url + "?r=" + round + "&t=" + token + "#" + Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { n = name, g = grade, c = classNo, no = number }, LinkJson))).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    // Google returns every answer for the round; the server checks each one again before keeping it.
+    // Google returns every seat of the round; the server keeps only those it can tie to a student and an activity of that grade.
     static async Task Pull(Store store, DeploymentReview review, string id)
     {
         var round = Round(store, id);
         if (round.PublishedAt is null) throw new CourseException("아직 학생 링크를 보내지 않았습니다.");
         var answer = await Call(store, review, new { action = "results", round = id });
-        var tokens = store.Query("SELECT Token,StudentId FROM CourseLinks WHERE RoundId=$r", r => (r.GetString(0), r.GetString(1)), ("$r", id)).ToDictionary(t => t.Item1, t => t.Item2);
+        if (!answer.TryGetProperty("picks", out var picks) || picks.ValueKind != JsonValueKind.Array) throw new CourseException("구글 스크립트의 답을 읽지 못했습니다.", 502);
+        var tokens = store.Query("SELECT l.Token,l.StudentId,s.Grade FROM ActivityLinks l JOIN CourseStudents s ON s.Id=l.StudentId WHERE l.RoundId=$r", r => (Token: r.GetString(0), Student: r.GetString(1), Grade: r.GetInt32(2)), ("$r", id)).ToDictionary(t => t.Token);
         using var db = store.Open(); using var tx = db.BeginTransaction(deferred: false);
-        if (!answer.TryGetProperty("answers", out var answers) || answers.ValueKind != JsonValueKind.Array) throw new CourseException("구글 스크립트의 답을 읽지 못했습니다.", 502);
-        foreach (var row in answers.EnumerateArray())
+        using (var clear = Store.Command(db, "DELETE FROM ActivityPicks WHERE RoundId=$r", tx, ("$r", id))) clear.ExecuteNonQuery();
+        foreach (var row in picks.EnumerateArray())
         {
-            if (row.ValueKind != JsonValueKind.Array || row.GetArrayLength() != 3 || row[0].ValueKind != JsonValueKind.String || row[1].ValueKind != JsonValueKind.String || row[2].ValueKind != JsonValueKind.Number) continue;
-            var token = row[0].GetString()!; var text = row[1].GetString()!;
-            if (!tokens.TryGetValue(token, out var student) || !row[2].TryGetInt64(out var at)) continue;
-            string[][]? picks; try { picks = JsonSerializer.Deserialize<string[][]>(text); } catch (JsonException) { continue; }
-            if (!Allowed(round.Groups, picks)) continue;
-            using var save = Store.Command(db, "INSERT INTO CourseChoices VALUES($r,$s,$p,$at) ON CONFLICT(RoundId,StudentId) DO UPDATE SET Picks=excluded.Picks,SubmittedAt=excluded.SubmittedAt WHERE excluded.SubmittedAt>=SubmittedAt", tx,
-                ("$r", id), ("$s", student), ("$p", JsonSerializer.Serialize(picks)), ("$at", at));
+            if (row.ValueKind != JsonValueKind.Array || row.GetArrayLength() != 3 || row[0].ValueKind != JsonValueKind.String || row[1].ValueKind != JsonValueKind.String || !row[2].TryGetInt64(out var at)) continue;
+            if (!tokens.TryGetValue(row[0].GetString()!, out var who) || round.Activities.FirstOrDefault(a => a.Id == row[1].GetString()) is not { } act || Seats(act, who.Grade) <= 0) continue;
+            using var save = Store.Command(db, "INSERT OR IGNORE INTO ActivityPicks VALUES($r,$s,$a,$at)", tx, ("$r", id), ("$s", who.Student), ("$a", act.Id), ("$at", at));
             save.ExecuteNonQuery();
         }
-        using (var mark = Store.Command(db, "UPDATE CourseRounds SET PulledAt=$now WHERE Id=$id", tx, ("$now", Now), ("$id", id))) mark.ExecuteNonQuery();
+        using (var mark = Store.Command(db, "UPDATE ActivityRounds SET PulledAt=$now WHERE Id=$id", tx, ("$now", Now), ("$id", id))) mark.ExecuteNonQuery();
         tx.Commit();
     }
-    public static bool Allowed(Group[] groups, string[][]? picks) =>
-        picks is not null && picks.Length == groups.Length && groups.Select((g, i) => picks[i] is { } p && p.Length == g.Pick && p.Distinct().Count() == p.Length && p.All(g.Courses.Contains)).All(ok => ok);
+    static int Seats(Activity a, int grade) => a.Seats!.TryGetValue("0", out var shared) ? shared : a.Seats.GetValueOrDefault(grade.ToString(CultureInfo.InvariantCulture));
+
+    static async Task<object?> Teacher(Store store, DeploymentReview review, HttpContext c, string id, Seat request, bool add)
+    {
+        var round = Round(store, id);
+        if (round.PublishedAt is null) throw new CourseException("먼저 ‘학생 링크 만들기’를 누르세요.");
+        var token = store.Query("SELECT Token FROM ActivityLinks WHERE RoundId=$r AND StudentId=$s", r => r.GetString(0), ("$r", id), ("$s", request.StudentId ?? "")).FirstOrDefault() ?? throw new CourseException("이 신청에 없는 학생입니다. ‘링크 다시 보내기’를 누른 뒤 다시 하세요.", 404);
+        if (round.Activities.All(a => a.Id != request.Activity)) throw new CourseException("없는 활동입니다. 화면을 새로 고치세요.", 404);
+        await Call(store, review, new { action = add ? "add" : "drop", round = id, token, act = request.Activity });
+        await Pull(store, review, id);
+        Audit(store, c, add ? "activity.seat.add" : "activity.seat.drop", id);
+        return Summary(store, id);
+    }
 
     static object Summary(Store store, string id)
     {
         var round = Round(store, id);
-        var choices = store.Query("SELECT StudentId,Picks,SubmittedAt FROM CourseChoices WHERE RoundId=$r", r => (r.GetString(0), JsonSerializer.Deserialize<string[][]>(r.GetString(1))!, r.GetInt64(2)), ("$r", id)).ToDictionary(x => x.Item1);
-        var students = store.Query("SELECT s.Id,s.ClassNo,s.Number,s.Name,l.Token IS NOT NULL FROM CourseStudents s LEFT JOIN CourseLinks l ON l.StudentId=s.Id AND l.RoundId=$r WHERE s.Grade=$g ORDER BY s.ClassNo,s.Number",
-            r => (Id: r.GetString(0), ClassNo: r.GetInt32(1), Number: r.GetInt32(2), Name: r.GetString(3), Linked: r.GetBoolean(4)), ("$r", id), ("$g", round.Grade));
-        var groups = round.Groups.Select((g, i) => new { name = g.Name, pick = g.Pick, courses = g.Courses.Select(course => new { name = course, count = students.Count(s => choices.TryGetValue(s.Id, out var c) && c.Item2[i].Contains(course)) }) });
+        var picks = store.Query("SELECT StudentId,ActivityId,At FROM ActivityPicks WHERE RoundId=$r ORDER BY At", r => (Student: r.GetString(0), Act: r.GetString(1), At: r.GetInt64(2)), ("$r", id));
+        var students = store.Query($"SELECT s.Id,s.Grade,s.ClassNo,s.Number,s.Name,l.Token IS NOT NULL FROM CourseStudents s LEFT JOIN ActivityLinks l ON l.StudentId=s.Id AND l.RoundId=$r WHERE s.Grade IN ({string.Join(",", round.Grades)}) ORDER BY s.Grade,s.ClassNo,s.Number",
+            r => (Id: r.GetString(0), Grade: r.GetInt32(1), ClassNo: r.GetInt32(2), Number: r.GetInt32(3), Name: r.GetString(4), Linked: r.GetBoolean(5)), ("$r", id));
+        var byStudent = picks.ToLookup(p => p.Student);
         return new
         {
-            round = new { id = round.Id, title = round.Title, grade = round.Grade, closes = round.Closes, groups = round.Groups, publishedAt = round.PublishedAt, pulledAt = store.Query("SELECT PulledAt FROM CourseRounds WHERE Id=$id", r => r.IsDBNull(0) ? (long?)null : r.GetInt64(0), ("$id", id))[0] },
-            groups,
-            students = students.Select(s => new { id = s.Id, classNo = s.ClassNo, number = s.Number, name = s.Name, linked = s.Linked, picks = choices.TryGetValue(s.Id, out var c) ? c.Item2 : null, submittedAt = choices.TryGetValue(s.Id, out var d) ? d.Item3 : (long?)null })
+            round = new { id = round.Id, title = round.Title, grades = round.Grades, opens = round.Opens, closes = round.Closes, max = round.Max, activities = round.Activities, publishedAt = round.PublishedAt, pulledAt = round.PulledAt },
+            students = students.Select(s => new { id = s.Id, grade = s.Grade, classNo = s.ClassNo, number = s.Number, name = s.Name, linked = s.Linked, picks = byStudent[s.Id].Select(p => new { activity = p.Act, at = p.At }) })
         };
     }
 
@@ -351,7 +384,7 @@ public static class CourseSelection
         var (saved, secret, _) = Settings(store); url ??= saved;
         if (url.Length == 0) throw new CourseException("먼저 ‘구글 연결’을 마치세요.", 409);
         try { review.Demand("course-selection", "script.google.com", 443); review.Demand("course-selection", "script.googleusercontent.com", 443); }
-        catch (InvalidOperationException) { throw new CourseException("학교 보안 도입 검토 기록에 수강신청 연결(script.google.com, script.googleusercontent.com)이 없습니다. 기록에 추가한 뒤 다시 시도하세요.", 409); }
+        catch (InvalidOperationException) { throw new CourseException("학교 보안 도입 검토 기록에 특별활동 신청 연결(script.google.com, script.googleusercontent.com)이 없습니다. 기록에 추가한 뒤 다시 시도하세요.", 409); }
         var body = JsonSerializer.SerializeToNode(request, Web)!.AsObject(); body["secret"] = secret;
         string text;
         try
@@ -366,7 +399,7 @@ public static class CourseSelection
         try { json = JsonDocument.Parse(text).RootElement.Clone(); }
         catch (JsonException) { throw new CourseException("구글 스크립트가 답하지 않습니다. 배포할 때 ‘실행: 나’, ‘액세스 권한: 모든 사용자’를 골랐는지 확인하세요.", 502); }
         if (json.ValueKind != JsonValueKind.Object) throw new CourseException("구글 스크립트의 답을 읽지 못했습니다.", 502);
-        if (json.TryGetProperty("error", out var error)) throw new CourseException("구글 스크립트: " + error.GetString(), 502);
+        if (json.TryGetProperty("error", out var error)) throw new CourseException(error.GetString() is { } m && m.Contains("알 수 없는 요청") ? "구글 스크립트가 옛 버전입니다. ‘구글 연결’에서 코드를 다시 복사해 붙여넣고 새 버전으로 배포하세요." : "구글 스크립트: " + error.GetString(), 502);
         return json;
     }
 }

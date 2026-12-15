@@ -143,9 +143,9 @@ public partial class MainWindow
         catch(ApiRequestException e) when(e.StatusCode==System.Net.HttpStatusCode.NotFound) { }
         if(source!=Api)return;
         featuresOff=map?.Where(f=>!f.Value).Select(f=>f.Key).ToHashSet()??[];
-        // 수강신청 shows only for the curriculum duty; servers before it have no such route.
+        // 특별활동 신청 shows only for its duty. Servers before it, and servers of the earlier 수강신청, have no such route.
         var courses=false;
-        try { courses=(await source.Get<JsonElement>("api/courses/access")).GetProperty("manager").GetBoolean(); }
+        try { courses=(await source.Get<JsonElement>("api/activities/access")).GetProperty("manager").GetBoolean(); }
         catch(ApiRequestException e) when(e.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Forbidden) { }
         if(source!=Api)return;
         courseDuty=courses;

@@ -151,7 +151,7 @@ public sealed partial class OfficeWindow
             var calendar=Switch("학사일정 담당","다른 교직원이 등록한 학사일정도 바꾸거나 취소합니다.",s.Calendar);
             var rooms=Switch("특별실 운영 담당","특별실을 추가하고 예약을 조정합니다.",s.Rooms);
             var timetable=Switch("시간표 담당",s.Admin?"관리자는 기본으로 시간표를 올릴 수 있습니다.":"나이스에서 받은 시간표를 올려 선생님들의 시간표에 반영합니다.",s.Timetable||s.Admin);timetable.IsEnabled=!s.Admin;
-            var courses=Switch("교육과정 담당","학생 명단을 올리고 수강신청 링크를 보내며 학생별 선택 결과를 봅니다. 관리자라도 이 권한이 없으면 결과를 볼 수 없습니다.",s.Courses);
+            var courses=Switch("특별활동 신청 담당","학생 명단을 올리고 특별활동 선착순 신청 링크를 보내며, 활동별 명단을 보고 학생을 넣거나 뺍니다. 관리자라도 이 권한이 없으면 결과를 볼 수 없습니다.",s.Courses);
             var actions=new DockPanel{Margin=new Thickness(0,18,0,0)};
             var reset=new Button{Content="계정 초기화",ToolTip="이 교사만 쓰는 새 초기 비밀번호를 만듭니다. 다시 로그인하면 개인 비밀번호를 새로 정합니다."};reset.SetResourceReference(StyleProperty,"DangerButton");actions.Children.Add(reset);
             var save=new Button{Content="변경 저장",Margin=new Thickness(8,0,0,0)};save.SetResourceReference(StyleProperty,"PrimaryButton");DockPanel.SetDock(save,Dock.Right);

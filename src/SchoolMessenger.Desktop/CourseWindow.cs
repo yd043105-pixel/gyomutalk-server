@@ -11,23 +11,24 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace SchoolMessenger.Desktop;
 
-// 수강신청 for the curriculum duty: rounds and their results, the student roster, and the one-time Google connection.
-// Students answer on the school's own Apps Script page; this window only talks to the school server.
-public sealed partial class CourseWindow : Window
+// 특별활동 신청 for the duty teacher: first come, first served rounds and their seats, the student roster, and the one-time
+// Google connection. Students sign up on the school's own Apps Script page; this window only talks to the school server.
+public sealed class CourseWindow : Window
 {
-    public sealed record Round(string Id, string Title, int Grade, long Closes, long? PublishedAt, long? PulledAt, int Students, int Submitted);
+    public sealed record Round(string Id, string Title, int[] Grades, Dictionary<string, long> Opens, long Closes, int Max, long? PublishedAt, long? PulledAt, int Students, int Signed, int Seats);
     public sealed record Student(string Id, int Grade, int ClassNo, int Number, string Name);
-    public sealed record Group(string Name, int Pick, string[] Courses, int Semester = 0, string[]? Closed = null, Dictionary<string, string[]>? Kinds = null);
+    // Seats maps a grade to its seats, or "0" to seats every grade shares.
+    public sealed record Activity(string? Id, string Name, string? Note, Dictionary<string, int> Seats);
     public sealed record Setup(bool Connected, string ScriptUrl, bool ScriptCurrent, GradeCount[] Grades);
     public sealed record GradeCount(int Grade, int Count);
-    public sealed record Course(string Name, int Count);
-    public sealed record Tally(string Name, int Pick, Course[] Courses);
-    public sealed record Answer(string Id, int ClassNo, int Number, string Name, bool Linked, string[][]? Picks, long? SubmittedAt);
-    public sealed record Detail(string Id, string Title, int Grade, long Closes, Group[] Groups, long? PublishedAt, long? PulledAt);
-    public sealed record Results(Detail Round, Tally[] Groups, Answer[] Students);
+    public sealed record Pick(string Activity, long At);
+    public sealed record Answer(string Id, int Grade, int ClassNo, int Number, string Name, bool Linked, Pick[] Picks);
+    public sealed record Detail(string Id, string Title, int[] Grades, Dictionary<string, long> Opens, long Closes, int Max, Activity[] Activities, long? PublishedAt, long? PulledAt);
+    public sealed record Results(Detail Round, Answer[] Students);
     public sealed record StudentLink(int Grade, int ClassNo, int Number, string Name, string Link);
     public sealed record Row(int Grade, int ClassNo, int Number, string Name);
     public sealed record Read(Row[] Students, int Skipped, string Columns);
@@ -36,17 +37,20 @@ public sealed partial class CourseWindow : Window
     readonly StackPanel body = new() { Margin = new Thickness(24, 16, 24, 24) };
     readonly ScrollViewer page = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(24, 8, 24, 12), FontSize = 12 };
+    // Save and cancel of a long form stay at the bottom of the window instead of scrolling away under the activities.
+    readonly Border footer = new() { Visibility = Visibility.Collapsed, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(24, 10, 24, 0) };
     bool busy; string tab = "rounds"; int rosterGrade; int rosterClass;
     static readonly CultureInfo Korean = CultureInfo.GetCultureInfo("ko-KR");
-    static readonly string[] Terms = ["1·2학기", "1학기", "2학기"];
-    int overlapTerm = 1; string resultView = "counts";
+    static readonly TimeSpan Korea = TimeSpan.FromHours(9);
+    string resultView = "counts"; string search = ""; int pickGrade; int pickClass; bool waitingOnly;
 
     public CourseWindow(MainWindow main)
     {
         api = main.Api!; main.RegisterWorkWindow(this); Resources = main.Resources;
-        Title = "교무톡 · 수강신청"; Width = 960; Height = 760; MinWidth = 700; MinHeight = 500; FontSize = 13;
+        Title = "교무톡 · 특별활동 신청"; Width = 960; Height = 760; MinWidth = 700; MinHeight = 500; FontSize = 13;
         Style = (Style)FindResource("SchoolWindow"); WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var dock = new DockPanel(); DockPanel.SetDock(status, Dock.Bottom); dock.Children.Add(status);
+        footer.SetResourceReference(Border.BorderBrushProperty, "Line"); DockPanel.SetDock(footer, Dock.Bottom); dock.Children.Add(footer);
         page.Content = body; dock.Children.Add(page);
         dock.SetResourceReference(BackgroundProperty, "Surface"); Content = dock;
         Loaded += async (_, _) => await Run(Open);
@@ -56,11 +60,11 @@ public sealed partial class CourseWindow : Window
     // One action at a time; a slow one says what it is doing, and a failure stays on screen with what to do next.
     async Task Run(Func<Task> action, string? doing = null)
     {
-        if (busy) return; busy = true; body.IsEnabled = false;
+        if (busy) return; busy = true; body.IsEnabled = footer.IsEnabled = false;
         Say(doing ?? "", false);
         try { await action(); if (doing is not null && status.Text == doing) Say("", false); }
         catch (Exception e) when (e is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException or System.Text.Json.JsonException) { Say(e.Message, true); }
-        finally { busy = false; body.IsEnabled = true; }
+        finally { busy = false; body.IsEnabled = footer.IsEnabled = true; }
     }
     void Say(string text, bool problem) { status.Text = text; status.SetResourceReference(TextBlock.ForegroundProperty, problem ? "Danger" : "Muted"); }
     Task Open() => tab switch { "roster" => Roster(), "connect" => Connect(), _ => Rounds() };
@@ -68,14 +72,14 @@ public sealed partial class CourseWindow : Window
     void Header(string? actionLabel = null, Func<Task>? action = null)
     {
         // Every new page starts at its top, not where the last page was scrolled to.
-        body.Children.Clear(); page.ScrollToTop();
+        body.Children.Clear(); page.ScrollToTop(); footer.Child = null; footer.Visibility = Visibility.Collapsed;
         var head = new DockPanel();
         if (actionLabel is not null)
         {
             var primary = new Button { Content = actionLabel, VerticalAlignment = VerticalAlignment.Center }; primary.SetResourceReference(StyleProperty, "PrimaryButton");
             primary.Click += async (_, _) => await Run(action!); DockPanel.SetDock(primary, Dock.Right); head.Children.Add(primary);
         }
-        head.Children.Add(AdminUi.Heading("수강신청", 22)); body.Children.Add(head);
+        head.Children.Add(AdminUi.Heading("특별활동 신청", 22)); body.Children.Add(head);
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-4, 6, 0, 0) };
         foreach (var (key, label) in new[] { ("rounds", "신청 · 결과"), ("roster", "학생 명단"), ("connect", "구글 연결") })
         {
@@ -90,14 +94,33 @@ public sealed partial class CourseWindow : Window
         var button = new Button { Content = label, Margin = new Thickness(0, 0, 8, 8) };
         button.Click += async (_, _) => await owner.Run(action); return button;
     }
-    static string Day(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms - 1).ToOffset(TimeSpan.FromHours(9)).ToString("M월 d일(ddd)", Korean);
-    static string When(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).ToOffset(TimeSpan.FromHours(9)).ToString("M/d HH:mm", Korean);
-    static bool IsClosed(long closes) => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= closes;
+    static DateTimeOffset Local(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).ToOffset(Korea);
+    static string When(long ms) => Local(ms).ToString("M월 d일(ddd) HH:mm", Korean);
+    static string Short(long ms) => Local(ms).ToString("M/d HH:mm:ss", Korean);
+    static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    static string Grades(int[] grades) => string.Join("·", grades) + "학년";
+    // "12월 20일(금) 09:00 시작" when every grade opens together, otherwise one line per grade.
+    static string Opening(IReadOnlyDictionary<string, long> opens) =>
+        opens.Values.Distinct().Count() == 1 ? When(opens.Values.First()) + " 시작" : string.Join(" · ", opens.OrderBy(o => o.Key).Select(o => $"{o.Key}학년 {When(o.Value)}")) + " 시작";
+    static (string Text, string Tone) State(long? published, IReadOnlyDictionary<string, long> opens, long closes) =>
+        published is null ? ("링크 보내기 전", "Neutral") : Now >= closes ? ("마감", "Neutral") : Now < opens.Values.Min() ? ("시작 전", "Warning") : ("신청 받는 중", "Success");
+    static int Seats(Activity a, int grade) => a.Seats.TryGetValue("0", out var shared) ? shared : a.Seats.GetValueOrDefault(grade.ToString(CultureInfo.InvariantCulture));
+    static bool Split(Activity a) => !a.Seats.ContainsKey("0");
+    static IEnumerable<Answer> In(Results r, Activity a) => r.Students.Where(s => s.Picks.Any(p => p.Activity == a.Id)).OrderBy(s => s.Picks.First(p => p.Activity == a.Id).At);
+    // "12 / 20명", or "1학년 3/5 · 2학년 2/5" when each grade has its own seats.
+    static string Filled(Results r, Activity a)
+    {
+        var taken = In(r, a).ToArray();
+        if (!Split(a)) return $"{taken.Length} / {a.Seats["0"]}명";
+        return string.Join(" · ", r.Round.Grades.Where(g => Seats(a, g) > 0).Select(g => $"{g}학년 {taken.Count(s => s.Grade == g)}/{Seats(a, g)}"));
+    }
+    static int SeatsLeft(Results r, Activity a, int grade) => Seats(a, grade) - In(r, a).Count(s => !Split(a) || s.Grade == grade);
+    static string ActivityName(Detail round, string id) => round.Activities.FirstOrDefault(a => a.Id == id)?.Name ?? "(폐강한 활동)";
 
     // ── Rounds ──
     async Task Rounds()
     {
-        var setup = await api.Get<Setup>("api/courses/setup"); var rounds = await api.Get<Round[]>("api/courses/rounds");
+        var setup = await api.Get<Setup>("api/activities/setup"); var rounds = await api.Get<Round[]>("api/activities/rounds");
         Header(setup.Connected ? "새 신청 만들기" : null, () => Editor(null));
         if (setup.Connected && !setup.ScriptCurrent) body.Children.Add(Warning("교무톡이 업데이트되어 구글 스크립트를 새로 붙여넣어야 합니다. ‘구글 연결’에서 코드를 다시 복사해 새 버전으로 배포하세요."));
         if (!setup.Connected)
@@ -108,20 +131,20 @@ public sealed partial class CourseWindow : Window
         if (rounds.Length == 0)
         {
             var add = new Button { Content = "새 신청 만들기" }; add.SetResourceReference(StyleProperty, "PrimaryButton"); add.Click += async (_, _) => await Run(() => Editor(null));
-            body.Children.Add(AdminUi.EmptyCard("아직 만든 신청이 없습니다", setup.Grades.Length == 0 ? "‘학생 명단’에 나이스 명단을 먼저 올린 뒤, 선택군과 과목을 넣어 신청을 만드세요." : "선택군과 과목을 넣어 신청을 만들고 학생 링크를 보내세요.", add)); return;
+            body.Children.Add(AdminUi.EmptyCard("아직 만든 신청이 없습니다", setup.Grades.Length == 0 ? "‘학생 명단’에 나이스 명단을 먼저 올린 뒤, 활동과 정원을 넣어 신청을 만드세요." : "활동과 정원, 시작 시각을 넣어 신청을 만들고 학생 링크를 보내세요.", add)); return;
         }
         foreach (var round in rounds)
         {
             var row = new Grid(); row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var words = new StackPanel(); var title = AdminUi.Heading(round.Title, 15); title.TextTrimming = TextTrimming.CharacterEllipsis; title.TextWrapping = TextWrapping.NoWrap; words.Children.Add(title);
-            var meta = AdminUi.Label($"{round.Grade}학년 · {Day(round.Closes)}까지", "Muted", 12); meta.Margin = new Thickness(0, 4, 0, 0); words.Children.Add(meta); row.Children.Add(words);
+            var meta = AdminUi.Label($"{Grades(round.Grades)} · {Opening(round.Opens)} · {When(round.Closes)} 마감", "Muted", 12); meta.Margin = new Thickness(0, 4, 0, 0); meta.TextTrimming = TextTrimming.CharacterEllipsis; meta.TextWrapping = TextWrapping.NoWrap; words.Children.Add(meta); row.Children.Add(words);
             var side = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(side, 1);
-            var (text, tone) = round.PublishedAt is null ? ("링크 보내기 전", "Neutral") : IsClosed(round.Closes) ? ("마감", "Neutral") : ("신청 받는 중", "Success");
+            var (text, tone) = State(round.PublishedAt, round.Opens, round.Closes);
             side.Children.Add(AdminUi.Badge(text, tone));
-            var count = AdminUi.Label(round.PublishedAt is null ? "" : $"제출 {round.Submitted} / {round.Students}명", "Ink", 13, true); count.Margin = new Thickness(14, 0, 4, 0); count.VerticalAlignment = VerticalAlignment.Center; side.Children.Add(count);
+            var count = AdminUi.Label(round.PublishedAt is null ? "" : $"신청 {round.Signed} / {round.Students}명", "Ink", 13, true); count.Margin = new Thickness(14, 0, 4, 0); count.VerticalAlignment = VerticalAlignment.Center; side.Children.Add(count);
             row.Children.Add(side);
             var open = new Button { Content = row, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(18, 14, 18, 14), Margin = new Thickness(0, 0, 0, 10), Background = Brushes.Transparent };
-            AutomationProperties.SetName(open, round.Title + " 결과 보기"); open.Click += async (_, _) => await Run(() => ShowRound(round.Id, round.PublishedAt is not null), round.PublishedAt is not null ? "구글에서 제출 내용을 가져오는 중…" : null);
+            AutomationProperties.SetName(open, round.Title + " 결과 보기"); open.Click += async (_, _) => await Run(() => ShowRound(round.Id, round.PublishedAt is not null), round.PublishedAt is not null ? "구글에서 신청 내용을 가져오는 중…" : null);
             body.Children.Add(open);
         }
     }
@@ -131,33 +154,36 @@ public sealed partial class CourseWindow : Window
         note.SetResourceReference(Border.BackgroundProperty, "WarningTint"); return note;
     }
 
-    // ── One round: what was chosen, and who has not answered ──
+    // ── One round: seats per activity, who is in each, and each student's seats ──
     async Task ShowRound(string id, bool pull)
     {
         Results results;
         if (pull)
         {
-            try { results = await api.Send<Results>(HttpMethod.Post, $"api/courses/rounds/{id}/refresh"); }
-            catch (InvalidOperationException e) { results = await api.Get<Results>($"api/courses/rounds/{id}/results"); Draw(results); Say(e.Message + " 마지막으로 가져온 내용을 보여 줍니다.", true); return; }
+            try { results = await api.Send<Results>(HttpMethod.Post, $"api/activities/rounds/{id}/refresh"); }
+            catch (InvalidOperationException e) { results = await api.Get<Results>($"api/activities/rounds/{id}/results"); Draw(results); Say(e.Message + " 마지막으로 가져온 내용을 보여 줍니다.", true); return; }
         }
-        else results = await api.Get<Results>($"api/courses/rounds/{id}/results");
+        else results = await api.Get<Results>($"api/activities/rounds/{id}/results");
         Draw(results);
     }
-    void Draw(Results results)
+    void Draw(Results results, bool keepPlace = false)
     {
-        var round = results.Round; var answered = results.Students.Count(s => s.Picks is not null); var total = results.Students.Length;
+        var round = results.Round; var signed = results.Students.Count(s => s.Picks.Length > 0); var total = results.Students.Length; var offset = page.VerticalOffset;
         Header();
+        // A seat put in or taken out redraws the page where the teacher was, not at its top.
+        if (keepPlace) Dispatcher.InvokeAsync(() => page.ScrollToVerticalOffset(offset), DispatcherPriority.Loaded);
         var back = new Button { Content = "‹  신청 목록으로", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) }; back.SetResourceReference(StyleProperty, "SubtleButton");
         back.Click += async (_, _) => await Run(Rounds); body.Children.Add(back);
-        body.Children.Add(AdminUi.Heading(round.Title, 20));
-        var meta = AdminUi.Label($"{round.Grade}학년 · {Day(round.Closes)}까지" + (round.PulledAt is { } at ? $" · {When(at)}에 가져옴" : ""), "Muted", 13); meta.Margin = new Thickness(0, 4, 0, 12); body.Children.Add(meta);
+        var titleLine = new WrapPanel(); var heading = AdminUi.Heading(round.Title, 20); heading.Margin = new Thickness(0, 0, 10, 0); titleLine.Children.Add(heading);
+        var (state, tone) = State(round.PublishedAt, round.Opens, round.Closes); var badge = AdminUi.Badge(state, tone); badge.VerticalAlignment = VerticalAlignment.Center; titleLine.Children.Add(badge); body.Children.Add(titleLine);
+        var meta = AdminUi.Label($"{Grades(round.Grades)} · {Opening(round.Opens)} · {When(round.Closes)} 마감 · 한 사람 {round.Max}개까지" + (round.PulledAt is { } at ? $" · {Local(at):HH:mm}에 가져옴" : ""), "Muted", 13); meta.Margin = new Thickness(0, 4, 0, 12); body.Children.Add(meta);
         var tools = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
-        var send = new Button { Content = round.PublishedAt is null ? "학생 링크 만들기" : "링크 다시 보내기", Margin = new Thickness(0, 0, 8, 8), ToolTip = "명단에 새로 들어온 학생에게도 링크를 만들고, 바뀐 내용을 학생 화면에 반영합니다. 이미 나눠 준 링크는 그대로입니다." };
+        var send = new Button { Content = round.PublishedAt is null ? "학생 링크 만들기" : "링크 다시 보내기", Margin = new Thickness(0, 0, 8, 8), ToolTip = "명단에 새로 들어온 학생에게도 링크를 만들고, 바뀐 내용을 학생 화면에 반영합니다. 이미 나눠 준 링크와 받은 자리는 그대로입니다." };
         if (round.PublishedAt is null) send.SetResourceReference(StyleProperty, "PrimaryButton");
         send.Click += async (_, _) => await Run(async () =>
         {
-            var sent = await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, $"api/courses/rounds/{round.Id}/publish");
-            await ShowRound(round.Id, false); Say($"학생 {sent.GetProperty("students").GetInt32()}명의 링크를 구글에 올렸습니다. ‘링크 목록 저장’으로 담임 선생님께 나눠 주세요.", false);
+            var sent = await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, $"api/activities/rounds/{round.Id}/publish");
+            await ShowRound(round.Id, false); Say($"학생 {sent.GetProperty("students").GetInt32()}명의 링크를 구글에 올렸습니다. ‘링크 목록 저장’으로 담임 선생님께 나눠 주세요. 학생은 시작 시각 전에 링크를 열어 두면 시간이 되었을 때 버튼이 켜집니다.", false);
         }, "구글에 신청 내용을 올리는 중…");
         tools.Children.Add(send);
         if (round.PublishedAt is not null)
@@ -170,13 +196,13 @@ public sealed partial class CourseWindow : Window
         var remove = new Button { Content = "삭제", Margin = new Thickness(0, 0, 8, 8) }; remove.SetResourceReference(StyleProperty, "DangerButton");
         remove.Click += async (_, _) => await Run(async () =>
         {
-            if (Notice.Show(this, $"‘{round.Title}’ 신청을 지울까요?\n\n학생 링크가 더 이상 열리지 않고, 받은 제출 내용도 함께 지워집니다. 되돌릴 수 없으니 필요하면 먼저 ‘결과 저장’을 누르세요.", "신청 삭제", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-            await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, $"api/courses/rounds/{round.Id}/delete"); await Rounds(); Say("신청을 지웠습니다.", false);
+            if (Notice.Show(this, $"‘{round.Title}’ 신청을 지울까요?\n\n학생 링크가 더 이상 열리지 않고, 받은 자리도 함께 지워집니다. 되돌릴 수 없으니 필요하면 먼저 ‘결과 저장’을 누르세요.", "신청 삭제", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, $"api/activities/rounds/{round.Id}/delete"); await Rounds(); Say("신청을 지웠습니다.", false);
         }, "구글에서 신청을 내리는 중…");
         tools.Children.Add(remove); body.Children.Add(tools);
         if (round.PublishedAt is null)
         {
-            body.Children.Add(AdminUi.EmptyCard("아직 학생 링크를 만들지 않았습니다", $"‘학생 링크 만들기’를 누르면 {round.Grade}학년 학생마다 링크가 만들어져 구글에 올라갑니다.")); return;
+            body.Children.Add(AdminUi.EmptyCard("아직 학생 링크를 만들지 않았습니다", $"‘학생 링크 만들기’를 누르면 {Grades(round.Grades)} 학생마다 링크가 만들어져 구글에 올라갑니다. 시작 시각 전까지는 학생이 링크를 열어도 신청 버튼이 꺼져 있습니다.")); return;
         }
         // One view at a time, so the table someone came for is on screen without scrolling past the others.
         // Only the part below the view buttons is redrawn, so the page does not jump back to the top.
@@ -186,11 +212,7 @@ public sealed partial class CourseWindow : Window
             if (on) { chip.SetResourceReference(BackgroundProperty, "Pale"); chip.SetResourceReference(ForegroundProperty, "Blue"); chip.SetResourceReference(BorderBrushProperty, "Blue"); }
             else { chip.ClearValue(BackgroundProperty); chip.ClearValue(ForegroundProperty); chip.ClearValue(BorderBrushProperty); }
         }
-        var redo = results.Students.Where(s => Lost(round, s).Length > 0).ToArray();
-        var choices = new System.Collections.Generic.List<(string Key, string Label)> { ("counts", $"과목별 인원 · 제출 {answered} / {total}명"), ("overlap", "함께 듣는 학생 수"), ("waiting", $"미제출 {total - answered}명") };
-        if (redo.Length > 0) choices.Add(("redo", $"폐강 재선택 {redo.Length}명"));
-        choices.Add(("sections", "분반 편성")); choices.Add(("print", "확인서 인쇄"));
-        if (resultView == "redo" && redo.Length == 0) resultView = "counts";
+        var choices = new[] { ("counts", $"활동별 인원 · 신청 {signed} / {total}명"), ("members", "활동별 명단"), ("students", $"학생별 넣기·빼기 · 미신청 {total - signed}명"), ("print", "인쇄") };
         foreach (var (key, label) in choices)
         {
             var chip = new Button { Content = label, Margin = new Thickness(0, 0, 6, 6), Tag = key }; chip.SetResourceReference(StyleProperty, "FilterButton"); Paint(chip, key == resultView);
@@ -200,182 +222,179 @@ public sealed partial class CourseWindow : Window
         void Fill()
         {
             content.Children.Clear();
-            if (resultView == "overlap")
-            {
-                var box = new StackPanel();
-                if (answered > 0) Overlap(results, box); else box.Children.Add(AdminUi.Label("제출한 학생이 생기면 여기에 표가 나옵니다.", "Faint", 13));
-                content.Children.Add(AdminUi.Card(box, 18)); return;
-            }
-            if (resultView == "waiting")
-            {
-                var waiting = results.Students.Where(s => s.Picks is null).ToArray();
-                var list = new StackPanel(); list.Children.Add(Titled(waiting.Length == 0 ? "모두 제출했습니다" : $"미제출 학생 {waiting.Length}명", waiting.Length == 0 ? null : Plain("미제출 학생 링크만 저장", () => SaveLinks(round, waiting), this)));
-                ByClass(list, waiting, s => s.Linked ? "" : "(링크 없음)");
-                content.Children.Add(AdminUi.Card(list, 18)); return;
-            }
-            if (resultView == "redo")
-            {
-                var list = new StackPanel(); list.Children.Add(Titled($"폐강으로 다시 골라야 하는 학생 {redo.Length}명", Plain("이 학생들 링크만 저장", () => SaveLinks(round, redo), this)));
-                var hint = AdminUi.Label("이 학생들이 자기 링크를 다시 열면 폐강 안내가 나오고, 그 선택군만 다시 고르면 됩니다. 마감일이 지났으면 ‘수정’에서 마감일을 늘리세요.", "Muted", 12); hint.Margin = new Thickness(0, 4, 0, 0); list.Children.Add(hint);
-                ByClass(list, redo, s => $"({string.Join(", ", Lost(round, s))})");
-                content.Children.Add(AdminUi.Card(list, 18)); return;
-            }
-            if (resultView == "sections") { var box = new StackPanel(); SectionsView(results, box); content.Children.Add(AdminUi.Card(box, 18)); return; }
-            if (resultView == "print") { var box = new StackPanel(); Slips(results, box); content.Children.Add(AdminUi.Card(box, 18)); return; }
-            foreach (var (group, index) in results.Groups.Select((g, i) => (g, i)))
-            {
-                var term = round.Groups[index].Semester;
-                var stack = new StackPanel(); var name = AdminUi.Heading(term == 0 ? group.Name : $"{group.Name} · {Terms[term]}", 15); stack.Children.Add(name);
-                var shut = round.Groups[index].Closed ?? [];
-                var hint = AdminUi.Label($"{group.Courses.Length}과목 중 {group.Pick}과목 선택" + (shut.Length > 0 ? $" · 폐강 {string.Join(", ", shut)}" : ""), "Muted", 12); hint.Margin = new Thickness(0, 2, 0, 10); stack.Children.Add(hint);
-                // Bars are out of the students who answered, so a long bar means most of the grade chose it.
-                var most = Math.Max(1, answered);
-                foreach (var course in group.Courses.OrderByDescending(c => c.Count))
-                {
-                    var line = new Grid { Margin = new Thickness(0, 4, 0, 4) };
-                    line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(180) }); line.ColumnDefinitions.Add(new ColumnDefinition()); line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) }); line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
-                    var closed = shut.Contains(course.Name);
-                    var label = AdminUi.Label(closed ? course.Name + " · 폐강" : course.Name, closed ? "Danger" : "Ink", 13); label.TextTrimming = TextTrimming.CharacterEllipsis; label.TextWrapping = TextWrapping.NoWrap; label.ToolTip = round.Groups[index].Kinds?.GetValueOrDefault(course.Name) is { } kind ? $"{course.Name} · {string.Join(" · ", kind.Where(k => k.Length > 0))}" : course.Name; label.VerticalAlignment = VerticalAlignment.Center; line.Children.Add(label);
-                    var track = new Grid { Height = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) }; Grid.SetColumn(track, 1);
-                    track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(course.Count, GridUnitType.Star) }); track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(most - course.Count, GridUnitType.Star) });
-                    var back2 = new Border { CornerRadius = new CornerRadius(5) }; back2.SetResourceReference(Border.BackgroundProperty, "Subtle"); Grid.SetColumnSpan(back2, 2); track.Children.Add(back2);
-                    var fill = new Border { CornerRadius = new CornerRadius(5) }; fill.SetResourceReference(Border.BackgroundProperty, closed ? "Faint" : "Blue"); if (course.Count > 0) track.Children.Add(fill);
-                    line.Children.Add(track);
-                    var count = AdminUi.Label(course.Count + "명", "Ink", 13, true); count.TextAlignment = TextAlignment.Right; count.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(count, 2); line.Children.Add(count);
-                    var (groupIndex, courseName, people) = (index, course.Name, course.Count);
-                    var toggle = new Button { Content = closed ? "폐강 취소" : "폐강", HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(8, 2, 8, 2) };
-                    toggle.SetResourceReference(StyleProperty, "SubtleButton"); if (!closed) toggle.SetResourceReference(ForegroundProperty, "Muted");
-                    AutomationProperties.SetName(toggle, (closed ? "폐강 취소 " : "폐강 ") + courseName); Grid.SetColumn(toggle, 3); line.Children.Add(toggle);
-                    toggle.Click += async (_, _) => await Run(async () =>
-                    {
-                        if (!closed && Notice.Show(this, $"‘{courseName}’{Josa.Eul(courseName)} 폐강할까요?\n\n이 과목을 고른 학생 {people}명은 자기 링크를 다시 열면 이 선택군을 다시 골라야 합니다. 학생 화면에 바로 반영됩니다.\n마감일이 지났다면 ‘수정’에서 마감일을 늘린 뒤 ‘폐강 재선택’의 학생들에게 링크를 다시 보내세요.", "폐강", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-                        await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, $"api/courses/rounds/{round.Id}/closed", new { group = groupIndex, course = courseName, closed = !closed });
-                        await ShowRound(round.Id, false); Say(closed ? $"‘{courseName}’ 폐강을 취소했습니다. 학생 화면에 다시 나옵니다." : $"‘{courseName}’{Josa.Eul(courseName)} 폐강했습니다. ‘폐강 재선택’에서 다시 골라야 하는 학생을 볼 수 있습니다.", false);
-                    }, round.PublishedAt is null ? null : "학생 화면에 반영하는 중…");
-                    stack.Children.Add(line);
-                }
-                var card = AdminUi.Card(stack, 18); card.Margin = new Thickness(0, 0, 0, 12); content.Children.Add(card);
-            }
-        }
-    }
-    // The closed courses a student had chosen; they choose again in those groups.
-    static string[] Lost(Detail round, Answer s) => s.Picks is not { } p ? [] : round.Groups.SelectMany((g, i) => i < p.Length ? p[i].Where(c => (g.Closed ?? []).Contains(c)) : Enumerable.Empty<string>()).ToArray();
-    static DockPanel Titled(string title, Button? action)
-    {
-        var head = new DockPanel();
-        if (action is not null) { action.Margin = new Thickness(8, 0, 0, 0); action.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(action, Dock.Right); head.Children.Add(action); }
-        head.Children.Add(AdminUi.Heading(title, 15)); return head;
-    }
-    static void ByClass(Panel host, System.Collections.Generic.IEnumerable<Answer> students, Func<Answer, string>? note = null)
-    {
-        foreach (var room in students.GroupBy(s => s.ClassNo).OrderBy(r => r.Key))
-        {
-            var line = new Grid { Margin = new Thickness(0, 10, 0, 0) }; line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(72) }); line.ColumnDefinitions.Add(new ColumnDefinition());
-            line.Children.Add(AdminUi.Label($"{room.Key}반 {room.Count()}명", "Muted", 13, true));
-            var names = AdminUi.Label(string.Join("   ", room.OrderBy(s => s.Number).Select(s => $"{s.Number} {s.Name}" + (note?.Invoke(s) ?? ""))), "Ink", 13); Grid.SetColumn(names, 1); line.Children.Add(names);
-            host.Children.Add(line);
+            if (resultView == "members") { content.Children.Add(Members(results)); return; }
+            if (resultView == "students") { var box = new StackPanel(); People(results, box); content.Children.Add(AdminUi.Card(box, 18)); return; }
+            if (resultView == "print") { var box = new StackPanel(); Prints(results, box); content.Children.Add(AdminUi.Card(box, 18)); return; }
+            content.Children.Add(Counts(results));
         }
     }
 
-    // ── Courses taken together in one term: the cell where two courses meet counts the students who chose both,
-    // which is what decides the timetable blocks. A number opens the list of those students. ──
-    void Overlap(Results results, StackPanel box)
+    // Bars are out of the activity's seats, so a full bar is a full activity.
+    Border Counts(Results results)
+    {
+        var round = results.Round; var stack = new StackPanel();
+        foreach (var act in round.Activities)
+        {
+            var line = new Grid { Margin = new Thickness(0, 5, 0, 5) };
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) }); line.ColumnDefinitions.Add(new ColumnDefinition()); line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) }); line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+            var label = AdminUi.Label(act.Name, "Ink", 13); label.TextTrimming = TextTrimming.CharacterEllipsis; label.TextWrapping = TextWrapping.NoWrap; label.ToolTip = act.Note is { Length: > 0 } note ? $"{act.Name} · {note}" : act.Name; label.VerticalAlignment = VerticalAlignment.Center; line.Children.Add(label);
+            var taken = In(results, act).Count(); var seats = round.Grades.Sum(g => Split(act) ? Seats(act, g) : 0) is var sum and > 0 ? sum : Seats(act, round.Grades[0]);
+            var track = new Grid { Height = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) }; Grid.SetColumn(track, 1);
+            track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Min(taken, seats), GridUnitType.Star) }); track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0, seats - taken), GridUnitType.Star) });
+            var back = new Border { CornerRadius = new CornerRadius(5) }; back.SetResourceReference(Border.BackgroundProperty, "Subtle"); Grid.SetColumnSpan(back, 2); track.Children.Add(back);
+            var fill = new Border { CornerRadius = new CornerRadius(5) }; fill.SetResourceReference(Border.BackgroundProperty, taken >= seats ? "Success" : "Blue"); if (taken > 0) track.Children.Add(fill);
+            line.Children.Add(track);
+            var count = AdminUi.Label(Filled(results, act), "Ink", 13, true); count.TextAlignment = TextAlignment.Right; count.VerticalAlignment = VerticalAlignment.Center; count.TextTrimming = TextTrimming.CharacterEllipsis; count.TextWrapping = TextWrapping.NoWrap; Grid.SetColumn(count, 2); line.Children.Add(count);
+            var cancel = new Button { Content = "폐강", HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(8, 2, 8, 2) };
+            cancel.SetResourceReference(StyleProperty, "SubtleButton"); cancel.SetResourceReference(ForegroundProperty, "Muted"); AutomationProperties.SetName(cancel, "폐강 " + act.Name); Grid.SetColumn(cancel, 3); line.Children.Add(cancel);
+            cancel.Click += async (_, _) => await Run(async () =>
+            {
+                var people = In(results, act).ToArray();
+                if (Notice.Show(this, $"‘{act.Name}’{Josa.Eul(act.Name)} 폐강할까요?\n\n" + (people.Length == 0 ? "신청한 학생은 없습니다. " : $"신청한 학생 {people.Length}명의 자리가 지워지고, 이 학생들은 마감 전까지 다른 활동을 신청할 수 있습니다. 누가 있었는지는 ‘결과 저장’으로 먼저 받아 두세요.\n\n") + "학생 화면에서 바로 사라지고 되돌릴 수 없습니다.", "폐강", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                var after = await api.Send<Results>(HttpMethod.Post, $"api/activities/rounds/{round.Id}/cancel", new { activity = act.Id });
+                Draw(after, true); Say($"‘{act.Name}’{Josa.Eul(act.Name)} 폐강했습니다." + (people.Length > 0 ? $" 자리를 잃은 학생 {people.Length}명에게 다른 활동을 신청하라고 알려 주세요: {string.Join(", ", people.Select(p => $"{p.Grade}-{p.ClassNo} {p.Name}"))}" : ""), false);
+            }, "학생 화면에 반영하는 중…");
+            stack.Children.Add(line);
+        }
+        return AdminUi.Card(stack, 18);
+    }
+    // Each activity's students in the order they got their seat, for the teacher who runs it.
+    StackPanel Members(Results results)
+    {
+        var list = new StackPanel();
+        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var save = Plain("명단 저장(엑셀)", () => SaveMembers(results), this); save.Margin = new Thickness(8, 0, 0, 0); DockPanel.SetDock(save, Dock.Right); head.Children.Add(save);
+        var hint = AdminUi.Label("신청한 순서대로입니다. 학생을 넣거나 빼려면 ‘학생별 넣기·빼기’를 누르세요.", "Muted", 12); hint.VerticalAlignment = VerticalAlignment.Center; head.Children.Add(hint); list.Children.Add(head);
+        foreach (var act in results.Round.Activities)
+        {
+            var stack = new StackPanel(); stack.Children.Add(AdminUi.Heading($"{act.Name} · {Filled(results, act)}", 15));
+            if (act.Note is { Length: > 0 } note) { var n = AdminUi.Label(note, "Muted", 12); n.Margin = new Thickness(0, 2, 0, 0); stack.Children.Add(n); }
+            var people = In(results, act).ToArray();
+            if (people.Length == 0) { var none = AdminUi.Label("아직 신청한 학생이 없습니다.", "Faint", 13); none.Margin = new Thickness(0, 8, 0, 0); stack.Children.Add(none); }
+            var names = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+            foreach (var (s, i) in people.Select((s, i) => (s, i)))
+            {
+                var name = AdminUi.Label($"{i + 1}. {s.Grade}-{s.ClassNo}-{s.Number} {s.Name}", "Ink", 13); name.Margin = new Thickness(0, 4, 18, 0); name.Width = 170; name.TextTrimming = TextTrimming.CharacterEllipsis;
+                name.ToolTip = $"{s.Grade}학년 {s.ClassNo}반 {s.Number}번 {s.Name} · {Short(s.Picks.First(p => p.Activity == act.Id).At)} 신청"; names.Children.Add(name);
+            }
+            stack.Children.Add(names);
+            var card = AdminUi.Card(stack, 18); card.Margin = new Thickness(0, 0, 0, 12); list.Children.Add(card);
+        }
+        return list;
+    }
+
+    // ── Students one by one: the duty puts a student in (a returning member, a student who could not get online) or takes one out ──
+    void People(Results results, StackPanel box)
     {
         box.Children.Clear();
-        var groups = results.Round.Groups; var split = groups.Any(g => g.Semester != 0); var term = split ? overlapTerm : 0;
-        var inTerm = groups.Select((g, i) => (Group: g, Index: i)).Where(x => term == 0 || x.Group.Semester == 0 || x.Group.Semester == term).ToArray();
-        // Closed courses are left out: no class will run for them.
-        var courses = inTerm.SelectMany(x => x.Group.Courses.Except(x.Group.Closed ?? [])).Distinct().ToArray();
-        var takers = results.Students.Where(s => s.Picks is not null).Select(s => (Student: s, Courses: inTerm.SelectMany(x => s.Picks![x.Index].Except(x.Group.Closed ?? [])).ToHashSet())).ToArray();
-        int Both(int a, int b) => takers.Count(t => t.Courses.Contains(courses[a]) && t.Courses.Contains(courses[b]));
-        var counts = new int[courses.Length, courses.Length];
-        for (var a = 0; a < courses.Length; a++) for (var b = 0; b < courses.Length; b++) counts[a, b] = Both(a, b);
-
-        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-        var save = new Button { Content = "표 저장", VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(save, Dock.Right); head.Children.Add(save);
-        head.Children.Add(AdminUi.Heading(split ? $"함께 듣는 학생 수 · {Terms[term]}" : "함께 듣는 학생 수", 15)); box.Children.Add(head);
-        var hint = AdminUi.Label("두 과목이 만나는 칸은 두 과목을 모두 고른 학생 수, 대각선의 숫자는 그 과목을 고른 학생 수입니다.", "Muted", 12);
-        hint.Margin = new Thickness(0, 0, 0, 10); box.Children.Add(hint);
-        if (split)
+        var grades = results.Students.Select(s => s.Grade).Distinct().Order().ToArray(); if (grades.Length == 0) { box.Children.Add(AdminUi.Label("이 신청에 들어간 학생이 없습니다.", "Faint", 13)); return; }
+        if (!grades.Contains(pickGrade)) { pickGrade = grades[0]; pickClass = 0; }
+        var classes = results.Students.Where(s => s.Grade == pickGrade).Select(s => s.ClassNo).Distinct().Order().ToArray(); if (!classes.Contains(pickClass)) pickClass = classes[0];
+        var find = new TextBox { Width = 220, Margin = new Thickness(0, 0, 10, 8), ToolTip = "이름이나 초성(예: ㄱㅅㅇ)으로 찾기" };
+        var top = new WrapPanel(); top.Children.Add(AdminUi.SearchField(find, "이름·초성 검색")); find.Text = search;
+        var only = new CheckBox { Content = "미신청 학생만", IsChecked = waitingOnly, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 8) }; top.Children.Add(only); box.Children.Add(top);
+        var chips = new StackPanel(); box.Children.Add(chips);
+        var list = new StackPanel(); box.Children.Add(list);
+        WrapPanel Chips(IEnumerable<(string Label, bool On, Action Pick)> items)
         {
-            var chips = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
-            foreach (var t in new[] { 1, 2 })
+            var row = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            foreach (var (label, on, pick) in items)
             {
-                var chip = new Button { Content = Terms[t], Margin = new Thickness(0, 0, 6, 6) }; chip.SetResourceReference(StyleProperty, "FilterButton");
-                if (t == term) { chip.SetResourceReference(BackgroundProperty, "Pale"); chip.SetResourceReference(ForegroundProperty, "Blue"); chip.SetResourceReference(BorderBrushProperty, "Blue"); }
-                chip.Click += (_, _) => { overlapTerm = t; Overlap(results, box); }; chips.Children.Add(chip);
+                var chip = new Button { Content = label, Margin = new Thickness(0, 0, 6, 6) }; chip.SetResourceReference(StyleProperty, "FilterButton");
+                if (on) { chip.SetResourceReference(BackgroundProperty, "Pale"); chip.SetResourceReference(ForegroundProperty, "Blue"); chip.SetResourceReference(BorderBrushProperty, "Blue"); }
+                chip.Click += (_, _) => { pick(); People(results, box); }; row.Children.Add(chip);
             }
-            box.Children.Add(chips);
+            return row;
         }
-        if (courses.Length == 0) { box.Children.Add(AdminUi.Label($"{Terms[term]}에 듣는 선택군이 없습니다.", "Faint", 13)); return; }
-
-        var grid = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(Math.Clamp(courses.Max(c => c.Length) * 13 + 16, 44, 124)) });
-        foreach (var _ in courses) { grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) }); grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) }); }
-        var most = Math.Max(1, Enumerable.Range(0, courses.Length).SelectMany(a => Enumerable.Range(0, courses.Length).Where(b => b != a).Select(b => counts[a, b])).DefaultIfEmpty(0).Max());
-        var chosen = new StackPanel { Width = 330, Margin = new Thickness(0, 0, 0, 8) };
-        Button? lit = null;
-        for (var i = 0; i < courses.Length; i++)
+        // Typing filters the list only; the box keeps what was typed so Korean input is never broken up.
+        void List()
         {
-            // Column names stand on their side so a dozen courses still fit across the window. A fixed size keeps the turned text from being squeezed to the column width.
-            var top = new TextBlock { Text = courses[i], FontSize = 12, ToolTip = courses[i], TextTrimming = TextTrimming.CharacterEllipsis, Width = 108, Margin = new Thickness(0, 0, 0, 6),
-                LayoutTransform = new RotateTransform(-90), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom };
-            top.SetResourceReference(TextBlock.ForegroundProperty, "Muted"); Grid.SetColumn(top, i + 1); grid.Children.Add(top);
-            var side = AdminUi.Label(courses[i], "Ink", 13); side.TextTrimming = TextTrimming.CharacterEllipsis; side.TextWrapping = TextWrapping.NoWrap; side.ToolTip = courses[i];
-            side.VerticalAlignment = VerticalAlignment.Center; side.Margin = new Thickness(0, 0, 8, 0); Grid.SetRow(side, i + 1); grid.Children.Add(side);
-            for (var j = 0; j < courses.Length; j++)
+            list.Children.Clear(); chips.Children.Clear();
+            var searching = search.Trim().Length > 0;
+            if (!searching)
             {
-                int a = i, b = j, n = counts[i, j];
-                var cell = new Button { Content = n == 0 ? "" : n.ToString(CultureInfo.InvariantCulture), Margin = new Thickness(1), Padding = new Thickness(0), MinHeight = 0, MinWidth = 0, BorderThickness = new Thickness(1), IsEnabled = n > 0 };
-                cell.SetResourceReference(StyleProperty, "SubtleButton");
-                if (a == b) { cell.SetResourceReference(BackgroundProperty, "Pale"); cell.FontWeight = FontWeights.Bold; }
-                else cell.Background = new SolidColorBrush(Color.FromArgb((byte)(n == 0 ? 0 : 24 + 120 * n / most), 0x24, 0x63, 0xEB));
-                cell.SetResourceReference(ForegroundProperty, "Ink"); cell.BorderBrush = Brushes.Transparent;
-                AutomationProperties.SetName(cell, a == b ? $"{courses[a]} 고른 학생" : $"{courses[a]} + {courses[b]} 함께 듣는 학생");
-                cell.ToolTip = a == b ? $"{courses[a]} {n}명" : $"{courses[a]} + {courses[b]} {n}명";
-                cell.Click += (_, _) =>
-                {
-                    if (lit is not null) lit.BorderBrush = Brushes.Transparent; lit = cell; cell.SetResourceReference(BorderBrushProperty, "Blue");
-                    chosen.Children.Clear();
-                    var title = AdminUi.Heading(a == b ? $"{courses[a]} 고른 학생 {n}명" : $"{courses[a]} + {courses[b]} 함께 듣는 학생 {n}명", 14); title.TextWrapping = TextWrapping.Wrap; chosen.Children.Add(title);
-                    ByClass(chosen, takers.Where(t => t.Courses.Contains(courses[a]) && t.Courses.Contains(courses[b])).Select(t => t.Student));
-                };
-                Grid.SetRow(cell, i + 1); Grid.SetColumn(cell, j + 1); grid.Children.Add(cell);
+                chips.Children.Add(Chips(grades.Select(g => ($"{g}학년", g == pickGrade, (Action)(() => { pickGrade = g; pickClass = 0; })))));
+                chips.Children.Add(Chips(classes.Select(c => { var room = results.Students.Where(s => s.Grade == pickGrade && s.ClassNo == c).ToArray(); return ($"{c}반 {room.Count(s => s.Picks.Length > 0)}/{room.Length}", c == pickClass, (Action)(() => pickClass = c)); })));
             }
+            var shown = results.Students.Where(s => searching ? Matches(s.Name, search.Trim()) : s.Grade == pickGrade && s.ClassNo == pickClass).Where(s => !waitingOnly || s.Picks.Length == 0).Take(200).ToArray();
+            if (shown.Length == 0) { var none = AdminUi.Label(searching ? "찾는 학생이 없습니다." : "이 반에는 미신청 학생이 없습니다.", "Faint", 13); none.Margin = new Thickness(0, 8, 0, 0); list.Children.Add(none); return; }
+            foreach (var s in shown) list.Children.Add(Person(results, s));
         }
-        var scroller = new ScrollViewer { Content = grid, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        // The page scrolls up and down; the wheel over the table should move the page, not stop at the table.
-        scroller.PreviewMouseWheel += (_, e) =>
+        find.TextChanged += (_, _) => { search = find.Text; List(); };
+        only.Click += (_, _) => { waitingOnly = only.IsChecked == true; List(); };
+        List();
+    }
+    Border Person(Results results, Answer s)
+    {
+        var round = results.Round;
+        var line = new Grid(); line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) }); line.ColumnDefinitions.Add(new ColumnDefinition()); line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var who = AdminUi.Label($"{s.Grade}-{s.ClassNo}-{s.Number} {s.Name}", "Ink", 13, true); who.VerticalAlignment = VerticalAlignment.Center; who.TextTrimming = TextTrimming.CharacterEllipsis; who.TextWrapping = TextWrapping.NoWrap; who.ToolTip = s.Linked ? null : "아직 링크가 없습니다. ‘링크 다시 보내기’를 누르세요."; line.Children.Add(who);
+        var seats = new WrapPanel { VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(seats, 1); line.Children.Add(seats);
+        if (s.Picks.Length == 0) seats.Children.Add(AdminUi.Label("미신청", "Faint", 13));
+        foreach (var pick in s.Picks.OrderBy(p => p.At))
         {
-            e.Handled = true;
-            ((UIElement)scroller.Parent).RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = MouseWheelEvent, Source = scroller });
-        };
-        // The students sit beside the table when there is room, and drop below it in a narrow window.
-        scroller.Margin = new Thickness(0, 0, 24, 8);
-        var pair = new WrapPanel(); pair.Children.Add(scroller); pair.Children.Add(chosen); box.Children.Add(pair);
-        chosen.Children.Add(AdminUi.Label("표의 숫자를 누르면 해당 학생의 반·번호·이름이 여기에 나옵니다.", "Faint", 12));
-        save.Click += (_, _) => Save($"{results.Round.Title} 함께 듣는 학생 수" + (split ? $" {Terms[term]}" : "") + ".csv", "과목," + string.Join(",", courses.Select(Cell)),
-            Enumerable.Range(0, courses.Length).Select(a => new object[] { courses[a] }.Concat(Enumerable.Range(0, courses.Length).Select(b => (object)counts[a, b])).ToArray()), "표를 저장했습니다.");
+            var name = ActivityName(round, pick.Activity);
+            var chip = new Button { Content = name + "  ✕", Margin = new Thickness(0, 2, 6, 2), Padding = new Thickness(10, 3, 10, 3), ToolTip = $"{Short(pick.At)} 신청 · 눌러서 빼기" };
+            chip.SetResourceReference(StyleProperty, "FilterButton"); chip.SetResourceReference(BackgroundProperty, "Pale"); chip.SetResourceReference(ForegroundProperty, "Blue"); chip.SetResourceReference(BorderBrushProperty, "Blue");
+            AutomationProperties.SetName(chip, $"{s.Name} {name}에서 빼기");
+            chip.Click += async (_, _) => await Run(async () =>
+            {
+                if (Notice.Show(this, $"{s.Grade}학년 {s.ClassNo}반 {s.Number}번 {s.Name} 학생을 ‘{name}’에서 뺄까요?\n\n빈 자리는 바로 다른 학생이 신청할 수 있습니다.", "학생 빼기", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                Draw(await api.Send<Results>(HttpMethod.Post, $"api/activities/rounds/{round.Id}/drop", new { studentId = s.Id, activity = pick.Activity }), true);
+                Say($"{s.Name} 학생을 ‘{name}’에서 뺐습니다.", false);
+            }, "구글에 반영하는 중…");
+            seats.Children.Add(chip);
+        }
+        var add = new Button { Content = "넣기 ▾", Padding = new Thickness(10, 3, 10, 3), VerticalAlignment = VerticalAlignment.Center, IsEnabled = s.Linked }; Grid.SetColumn(add, 2); line.Children.Add(add);
+        AutomationProperties.SetName(add, s.Name + " 활동에 넣기");
+        var menu = new ContextMenu { PlacementTarget = add, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        foreach (var act in round.Activities.Where(a => Seats(a, s.Grade) > 0 && s.Picks.All(p => p.Activity != a.Id)))
+        {
+            var left = SeatsLeft(results, act, s.Grade);
+            var item = new MenuItem { Header = left > 0 ? $"{act.Name} · 남은 {left}자리" : $"{act.Name} · 자리 없음", IsEnabled = left > 0 };
+            item.Click += async (_, _) => await Run(async () =>
+            {
+                if (s.Picks.Length >= round.Max && Notice.Show(this, $"{s.Name} 학생은 이미 {s.Picks.Length}개를 신청했습니다(한 사람 {round.Max}개까지).\n담당 선생님이 넣는 것이니 개수를 넘겨도 넣을 수 있습니다. 넣을까요?", "학생 넣기", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                Draw(await api.Send<Results>(HttpMethod.Post, $"api/activities/rounds/{round.Id}/add", new { studentId = s.Id, activity = act.Id }), true);
+                Say($"{s.Name} 학생을 ‘{act.Name}’에 넣었습니다. 정원에 함께 셉니다.", false);
+            }, "구글에 반영하는 중…");
+            menu.Items.Add(item);
+        }
+        if (menu.Items.Count == 0) menu.Items.Add(new MenuItem { Header = "더 넣을 수 있는 활동이 없습니다", IsEnabled = false });
+        add.Click += (_, _) => menu.IsOpen = true;
+        var cell = new Border { Child = line, Padding = new Thickness(4, 8, 4, 8), BorderThickness = new Thickness(0, 0, 0, 1) }; cell.SetResourceReference(Border.BorderBrushProperty, "Line"); return cell;
+    }
+    // A name matches the letters typed anywhere in it, or its initial sounds (ㄱㅅㅇ for 가상일).
+    const string Initials = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+    static bool Matches(string name, string typed)
+    {
+        if (name.Contains(typed, StringComparison.OrdinalIgnoreCase)) return true;
+        if (!typed.All(c => Initials.Contains(c))) return false;
+        var sounds = new string(name.Select(c => c is >= '가' and <= '힣' ? Initials[(c - '가') / 588] : c).ToArray());
+        return sounds.Contains(typed, StringComparison.Ordinal);
     }
 
-    async Task SaveLinks(Detail round, Answer[]? only = null)
+    async Task SaveLinks(Detail round)
     {
-        var links = await api.Get<StudentLink[]>($"api/courses/rounds/{round.Id}/links");
-        if (only is not null) links = links.Where(l => only.Any(s => s.ClassNo == l.ClassNo && s.Number == l.Number)).ToArray();
-        Save($"{round.Title} 학생 링크{(only is null ? "" : $" {links.Length}명")}.csv", "학년,반,번호,이름,링크", links.Select(l => new object[] { l.Grade, l.ClassNo, l.Number, l.Name, l.Link }),
+        var links = await api.Get<StudentLink[]>($"api/activities/rounds/{round.Id}/links");
+        Save($"{round.Title} 학생 링크.csv", "학년,반,번호,이름,링크", links.Select(l => new object[] { l.Grade, l.ClassNo, l.Number, l.Name, l.Link }),
             "링크 목록을 저장했습니다. 학생 한 명마다 자기 링크만 받도록 나눠 주세요.");
     }
     Task SaveResults(Results results)
     {
-        var groups = results.Round.Groups;
-        Save($"{results.Round.Title} 결과.csv", "학년,반,번호,이름,제출," + string.Join(",", groups.Select(g => Cell(g.Name))) + ",제출 시각",
-            results.Students.Select(s => new object[] { results.Round.Grade, s.ClassNo, s.Number, s.Name, s.Picks is null ? "미제출" : "제출" }
-                .Concat(groups.Select((g, i) => (object)(s.Picks is null ? "" : string.Join(", ", s.Picks[i].Select(c => (g.Closed ?? []).Contains(c) ? c + "(폐강)" : c))))).Append(s.SubmittedAt is { } at ? When(at) : "").ToArray()), "결과를 저장했습니다.");
+        var round = results.Round;
+        Save($"{round.Title} 결과.csv", "학년,반,번호,이름,신청한 활동,신청 시각",
+            results.Students.Select(s => new object[] { s.Grade, s.ClassNo, s.Number, s.Name, s.Picks.Length == 0 ? "미신청" : string.Join(", ", s.Picks.OrderBy(p => p.At).Select(p => ActivityName(round, p.Activity))), string.Join(", ", s.Picks.OrderBy(p => p.At).Select(p => Short(p.At))) }), "결과를 저장했습니다.");
+        return Task.CompletedTask;
+    }
+    Task SaveMembers(Results results)
+    {
+        Save($"{results.Round.Title} 활동별 명단.csv", "활동,순서,학년,반,번호,이름,신청 시각",
+            results.Round.Activities.SelectMany(a => In(results, a).Select((s, i) => new object[] { a.Name, i + 1, s.Grade, s.ClassNo, s.Number, s.Name, Short(s.Picks.First(p => p.Activity == a.Id).At) })), "활동별 명단을 저장했습니다.");
         return Task.CompletedTask;
     }
     static string Cell(object value) { var text = Convert.ToString(value, CultureInfo.InvariantCulture) ?? ""; return text.IndexOfAny([',', '"', '\n', '\r']) >= 0 ? "\"" + text.Replace("\"", "\"\"") + "\"" : text; }
-    void Save(string name, string header, System.Collections.Generic.IEnumerable<object[]> rows, string done)
+    void Save(string name, string header, IEnumerable<object[]> rows, string done)
     {
         var dialog = new Microsoft.Win32.SaveFileDialog { FileName = string.Concat(name.Split(Path.GetInvalidFileNameChars())), Filter = "엑셀에서 여는 CSV (*.csv)|*.csv" };
         if (dialog.ShowDialog(this) != true) return;
@@ -384,135 +403,253 @@ public sealed partial class CourseWindow : Window
         Say(done, false);
     }
 
-    // ── 수강신청 확인서: one A4 page per student, by class, opened in the browser to print or save as PDF ──
-    bool blankSlips = true;
+    // ── Printing: a member list per activity for the teacher who runs it, and a confirmation slip per student ──
     static readonly string PrintFolder = Path.Combine(Path.GetTempPath(), "gyomutalk-print");
-    void Slips(Results results, StackPanel box)
+    void Prints(Results results, StackPanel box)
     {
-        box.Children.Add(AdminUi.Heading("수강신청 확인서", 15));
-        var hint = AdminUi.Label("학생 한 명에 A4 한 장입니다. 학생·학부모 서명 칸과 신청 일자를 적는 칸이 있습니다. 반을 누르면 브라우저에 열리니 ‘인쇄하기’를 누르세요(PDF로 저장도 됩니다).", "Muted", 12);
+        box.Children.Add(AdminUi.Heading("활동별 명단", 15));
+        var hint = AdminUi.Label("활동 하나에 A4 한 장입니다. 신청한 순서대로 반·번호·이름과 비고 칸이 있습니다. 누르면 브라우저에 열리니 ‘인쇄하기’를 누르세요(PDF로 저장도 됩니다).", "Muted", 12);
         hint.Margin = new Thickness(0, 4, 0, 10); box.Children.Add(hint);
-        var blanks = new CheckBox { Content = "미제출 학생은 빈 신청서로 함께 뽑기", IsChecked = blankSlips, Margin = new Thickness(0, 0, 0, 12) };
-        blanks.Click += (_, _) => blankSlips = blanks.IsChecked == true; box.Children.Add(blanks);
-        var rooms = new WrapPanel();
-        var all = new Button { Content = "전체 반", Margin = new Thickness(0, 0, 8, 8) }; all.SetResourceReference(StyleProperty, "PrimaryButton");
-        all.Click += async (_, _) => await Run(() => OpenSlips(results, results.Students, "전체"), "확인서를 만드는 중…"); rooms.Children.Add(all);
-        foreach (var room in results.Students.GroupBy(s => s.ClassNo).OrderBy(r => r.Key))
+        var lists = new WrapPanel();
+        var all = new Button { Content = "모든 활동", Margin = new Thickness(0, 0, 8, 8) }; all.SetResourceReference(StyleProperty, "PrimaryButton");
+        all.Click += async (_, _) => await Run(() => OpenPrint(results, MemberPages(results, results.Round.Activities), "활동별 명단", "모든 활동", results.Round.Activities.Length), "명단을 만드는 중…"); lists.Children.Add(all);
+        foreach (var act in results.Round.Activities)
         {
-            var students = room.ToArray();
-            var open = new Button { Content = $"{room.Key}반 · 제출 {students.Count(s => s.Picks is not null)}/{students.Length}", Margin = new Thickness(0, 0, 8, 8) };
-            open.Click += async (_, _) => await Run(() => OpenSlips(results, students, $"{room.Key}반"), "확인서를 만드는 중…"); rooms.Children.Add(open);
+            var one = new Button { Content = $"{act.Name} · {In(results, act).Count()}명", Margin = new Thickness(0, 0, 8, 8) };
+            one.Click += async (_, _) => await Run(() => OpenPrint(results, MemberPages(results, [act]), "활동별 명단", act.Name, 1), "명단을 만드는 중…"); lists.Children.Add(one);
         }
+        box.Children.Add(lists);
+        var slips = AdminUi.Heading("학생 확인서", 15); slips.Margin = new Thickness(0, 14, 0, 0); box.Children.Add(slips);
+        var slipHint = AdminUi.Label("신청한 학생 한 명에 A4 한 장입니다. 학생·학부모 서명 칸이 있습니다. 반을 고르세요.", "Muted", 12); slipHint.Margin = new Thickness(0, 4, 0, 10); box.Children.Add(slipHint);
+        var rooms = new WrapPanel();
+        foreach (var room in results.Students.Where(s => s.Picks.Length > 0).GroupBy(s => (s.Grade, s.ClassNo)).OrderBy(r => r.Key))
+        {
+            var students = room.OrderBy(s => s.Number).ToArray(); var label = $"{room.Key.Grade}학년 {room.Key.ClassNo}반";
+            var open = new Button { Content = $"{label} · {students.Length}명", Margin = new Thickness(0, 0, 8, 8) };
+            open.Click += async (_, _) => await Run(() => OpenPrint(results, SlipPages(results, students), "확인서", label, students.Length), "확인서를 만드는 중…"); rooms.Children.Add(open);
+        }
+        if (rooms.Children.Count == 0) rooms.Children.Add(AdminUi.Label("신청한 학생이 생기면 반별 버튼이 나옵니다.", "Faint", 13));
         box.Children.Add(rooms);
-        var note = AdminUi.Label("인쇄용 파일은 이 PC의 임시 폴더에만 잠깐 만들어지고, 다음 인쇄나 수강신청 창을 닫을 때 지워집니다.", "Faint", 12); note.Margin = new Thickness(0, 6, 0, 0); box.Children.Add(note);
+        var note = AdminUi.Label("인쇄용 파일은 이 PC의 임시 폴더에만 잠깐 만들어지고, 다음 인쇄나 이 창을 닫을 때 지워집니다.", "Faint", 12); note.Margin = new Thickness(0, 6, 0, 0); box.Children.Add(note);
     }
-    async Task OpenSlips(Results results, Answer[] students, string label)
+    static string H(string text) => System.Net.WebUtility.HtmlEncode(text);
+    static string MemberPages(Results results, IEnumerable<Activity> acts) => string.Concat(acts.Select(act =>
     {
-        var round = results.Round; var chosen = students.Where(s => blankSlips || s.Picks is not null).OrderBy(s => s.ClassNo).ThenBy(s => s.Number).ToArray();
-        if (chosen.Length == 0) throw new InvalidOperationException("뽑을 학생이 없습니다. 미제출 학생도 뽑으려면 ‘빈 신청서로 함께 뽑기’를 켜세요.");
+        var people = In(results, act).ToArray();
+        var rows = string.Concat(people.Select((s, i) => $"<tr><td>{i + 1}</td><td>{s.Grade}</td><td>{s.ClassNo}</td><td>{s.Number}</td><td class=\"name\">{H(s.Name)}</td><td></td></tr>"));
+        if (people.Length == 0) rows = "<tr><td colspan=\"6\" class=\"empty\">신청한 학생이 없습니다.</td></tr>";
+        return $@"<section class=""page""><h1 class=""list"">{H(act.Name)}</h1><p class=""round"">{H(results.Round.Title)} · {H(Filled(results, act))}{(act.Note is { Length: > 0 } n ? " · " + H(n) : "")}</p>
+<table class=""members""><tr><th>순서</th><th>학년</th><th>반</th><th>번호</th><th>이름</th><th>비고</th></tr>{rows}</table></section>";
+    }));
+    static string SlipPages(Results results, Answer[] students) => string.Concat(students.Select(s =>
+    {
+        var round = results.Round;
+        var rows = string.Concat(s.Picks.OrderBy(p => p.At).Select(p => { var a = round.Activities.FirstOrDefault(x => x.Id == p.Activity); return $"<tr><th>{H(a?.Name ?? "(폐강한 활동)")}</th><td>{H(a?.Note ?? "")}</td><td class=\"term\">{Local(p.At):M/d HH:mm}</td></tr>"; }));
+        return $@"<section class=""page""><h1>특별활동 신청 확인서</h1><p class=""round"">{H(round.Title)}</p>
+<table class=""who""><tr><th>학년</th><td>{s.Grade}</td><th>반</th><td>{s.ClassNo}</td><th>번호</th><td>{s.Number}</td><th>이름</th><td class=""name"">{H(s.Name)}</td></tr></table>
+<table class=""picks""><tr><th>활동</th><th>설명</th><th class=""term"">신청 시각</th></tr>{rows}</table>
+<p class=""vow"">위와 같이 특별활동을 신청하였음을 확인합니다.</p>
+<p class=""date"">&emsp;&emsp;&emsp;&emsp;년&emsp;&emsp;&emsp;월&emsp;&emsp;&emsp;일</p>
+<div class=""sign""><span>학생 :</span><b>{H(s.Name)}</b><span>(인)</span><span>학부모(보호자) :</span><b></b><span>(인)</span></div>
+<p class=""to"">{{SCHOOL}}장 귀하</p></section>";
+    }));
+    async Task OpenPrint(Results results, string pages, string kind, string label, int count)
+    {
         var school = "학교";
         try { school = (await api.Get<System.Text.Json.JsonElement>("server-info")).GetProperty("schoolName").GetString() is { Length: > 0 } name ? name : school; } catch (Exception e) when (e is InvalidOperationException or HttpRequestException or TaskCanceledException or KeyNotFoundException) { }
-        string H(string text) => System.Net.WebUtility.HtmlEncode(text);
-        var pages = new StringBuilder();
-        foreach (var s in chosen)
-        {
-            var rows = string.Concat(round.Groups.Select((g, i) =>
-            {
-                var picked = s.Picks is { } p && i < p.Length ? string.Join(", ", p[i].Select(c => (g.Closed ?? []).Contains(c) ? H(c) + " <small>(폐강 · 다시 신청)</small>" : H(c))) : "";
-                return $"<tr><th>{H(g.Name)}</th><td class=\"term\">{(g.Semester == 0 ? "1·2학기" : g.Semester + "학기")}</td><td class=\"{(picked.Length == 0 ? "blank" : "")}\">{(picked.Length == 0 ? $"<small>{g.Pick}과목을 적으세요 · {H(string.Join(", ", g.Courses.Except(g.Closed ?? [])))}</small>" : picked)}</td></tr>";
-            }));
-            var stamp = s.SubmittedAt is { } at ? $"온라인 제출 {DateTimeOffset.FromUnixTimeMilliseconds(at).ToOffset(TimeSpan.FromHours(9)).ToString("yyyy. M. d. HH:mm", Korean)}" : "온라인 미제출";
-            pages.Append($@"<section class=""page""><h1>수강신청 확인서</h1><p class=""round"">{H(round.Title)}</p>
-<table class=""who""><tr><th>학년</th><td>{round.Grade}</td><th>반</th><td>{s.ClassNo}</td><th>번호</th><td>{s.Number}</td><th>이름</th><td class=""name"">{H(s.Name)}</td></tr></table>
-<table class=""picks""><tr><th>선택군</th><th class=""term"">학기</th><th>신청 과목</th></tr>{rows}</table><p class=""meta"">{stamp}</p>
-<p class=""vow"">위와 같이 선택과목 수강을 신청하였음을 확인합니다.</p>
-<p class=""date"">신청 일자 :&emsp;&emsp;&emsp;&emsp;년&emsp;&emsp;&emsp;월&emsp;&emsp;&emsp;일</p>
-<div class=""sign""><span>학생 :</span><b>{H(s.Name)}</b><span>(인)</span><span>학부모(보호자) :</span><b></b><span>(인)</span></div>
-<p class=""to"">{H(school)}장 귀하</p></section>");
-        }
-        var html = $@"<!doctype html><html lang=""ko""><head><meta charset=""utf-8""><title>{H(round.Title)} 수강신청 확인서 {H(label)}</title><style>
+        var html = $@"<!doctype html><html lang=""ko""><head><meta charset=""utf-8""><title>{H(results.Round.Title)} {H(kind)} {H(label)}</title><style>
 @page{{size:A4;margin:15mm}}
 body{{margin:0;background:#E9EDF3;color:#111;font-family:""Malgun Gothic"",""Apple SD Gothic Neo"",sans-serif}}
 .bar{{position:sticky;top:0;z-index:1;display:flex;gap:14px;align-items:center;background:#fff;border-bottom:1px solid #DDE3EA;padding:10px 18px;font-size:14px;color:#5B6B80}}
 .bar b{{color:#17233A}}.bar button{{font:inherit;font-weight:700;background:#2463EB;color:#fff;border:0;border-radius:8px;padding:8px 18px;cursor:pointer}}
-.page{{box-sizing:border-box;width:210mm;height:297mm;margin:16px auto;padding:18mm 17mm;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.12);display:flex;flex-direction:column;page-break-after:always;break-after:page}}
-h1{{margin:0;text-align:center;font-size:24pt;letter-spacing:.35em}}.round{{margin:3mm 0 9mm;text-align:center;font-size:12pt;color:#333}}
+.page{{box-sizing:border-box;width:210mm;min-height:297mm;margin:16px auto;padding:18mm 17mm;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.12);display:flex;flex-direction:column;page-break-after:always;break-after:page}}
+h1{{margin:0;text-align:center;font-size:24pt;letter-spacing:.3em}}h1.list{{letter-spacing:0}}.round{{margin:3mm 0 9mm;text-align:center;font-size:12pt;color:#333}}
 table{{width:100%;border-collapse:collapse;font-size:11.5pt}}th,td{{border:1px solid #444;padding:3mm}}th{{background:#F1F3F6;font-weight:600;white-space:nowrap}}
-.who td,.who th{{text-align:center}}.who .name{{font-weight:700;min-width:28mm}}.picks{{margin-top:6mm}}.picks th{{width:27%}}.picks .term{{width:13%;text-align:center}}
-.picks td.blank{{height:21mm;vertical-align:top}}small{{color:#666;font-size:9pt}}.meta{{margin:2mm 0 0;text-align:right;font-size:9pt;color:#666}}
-.vow{{margin:12mm 0 7mm;text-align:center;font-size:12.5pt}}.date{{margin:0 0 11mm;text-align:center;font-size:12.5pt}}
+.who td,.who th{{text-align:center}}.who .name{{font-weight:700;min-width:28mm}}.picks{{margin-top:6mm}}.picks th{{width:30%}}.picks .term{{width:20%;text-align:center}}
+.members td{{text-align:center;padding:2.2mm}}.members td.name{{font-weight:600}}.members td:last-child{{width:32%}}.members .empty{{color:#666;padding:8mm}}
+.vow{{margin:14mm 0 7mm;text-align:center;font-size:12.5pt}}.date{{margin:0 0 11mm;text-align:center;font-size:12.5pt}}
 .sign{{display:grid;grid-template-columns:auto 42mm auto;column-gap:4mm;row-gap:9mm;align-items:end;margin:4mm 0 0 auto;font-size:12.5pt}}.sign span:nth-child(3n+1){{text-align:right}}.sign b{{font-weight:600;text-align:center}}.sign span:nth-child(3n){{color:#555}}.to{{margin:auto 0 0;padding-top:10mm;text-align:center;font-size:16pt;font-weight:700}}
-@media print{{body{{background:#fff}}.bar{{display:none}}.page{{margin:0;width:auto;height:266mm;padding:0;box-shadow:none}}}}
-</style></head><body><div class=""bar""><button onclick=""print()"">인쇄하기</button><span><b>{H(label)} {chosen.Length}명</b> · 학생 한 명에 한 장 · PDF로 저장하려면 인쇄 창에서 ‘PDF로 저장’을 고르세요.</span></div>
-{pages}</body></html>";
+@media print{{body{{background:#fff}}.bar{{display:none}}.page{{margin:0;width:auto;min-height:266mm;padding:0;box-shadow:none}}}}
+</style></head><body><div class=""bar""><button onclick=""print()"">인쇄하기</button><span><b>{H(label)} · {count}장</b> · PDF로 저장하려면 인쇄 창에서 ‘PDF로 저장’을 고르세요.</span></div>
+{pages.Replace("{SCHOOL}", H(school))}</body></html>";
         // Only the latest printout is kept, and only until this window closes, since it holds students' names.
         Directory.CreateDirectory(PrintFolder); foreach (var old in Directory.GetFiles(PrintFolder, "*.html")) { try { File.Delete(old); } catch (IOException) { } }
-        var file = Path.Combine(PrintFolder, $"확인서 {Guid.NewGuid():N}.html"); File.WriteAllText(file, html, new UTF8Encoding(false));
+        var file = Path.Combine(PrintFolder, $"{kind} {Guid.NewGuid():N}.html"); File.WriteAllText(file, html, new UTF8Encoding(false));
         // The screen tour keeps the page with its pictures instead of opening a browser on the test machine.
-        if (Environment.GetEnvironmentVariable("YY_SCREEN_TOUR") is { Length: > 0 } tour) { File.Copy(file, Path.Combine(tour, $"확인서 {label}.html"), true); Say($"{label} 확인서 {chosen.Length}장을 만들었습니다.", false); return; }
+        if (Environment.GetEnvironmentVariable("YY_SCREEN_TOUR") is { Length: > 0 } tour) { File.Copy(file, Path.Combine(tour, $"{kind} {label}.html"), true); Say($"{label} {kind} {count}장을 만들었습니다.", false); return; }
         try { Process.Start(new ProcessStartInfo(file) { UseShellExecute = true }); } catch (System.ComponentModel.Win32Exception) { throw new InvalidOperationException("브라우저를 열지 못했습니다. 기본 브라우저가 정해져 있는지 확인하세요."); }
-        Say($"{label} 확인서 {chosen.Length}장을 브라우저에 열었습니다. ‘인쇄하기’를 누르세요.", false);
+        Say($"{label} {kind} {count}장을 브라우저에 열었습니다. ‘인쇄하기’를 누르세요.", false);
     }
 
     // ── New or changed round ──
+    // A minute in Korea time: a date, an hour and a minute in steps of five.
+    sealed class Moment : StackPanel
+    {
+        readonly DatePicker date = new() { Width = 130 };
+        readonly ComboBox hour = new() { Width = 72, Margin = new Thickness(6, 0, 0, 0), ItemsSource = Enumerable.Range(0, 24).Select(h => $"{h:00}시").ToArray() };
+        readonly ComboBox minute = new() { Width = 72, Margin = new Thickness(4, 0, 0, 0), ItemsSource = Enumerable.Range(0, 12).Select(m => $"{m * 5:00}분").ToArray() };
+        public Moment(string name, DateTime value)
+        {
+            Orientation = Orientation.Horizontal; Children.Add(date); Children.Add(hour); Children.Add(minute);
+            AutomationProperties.SetName(date, name + " 날짜"); AutomationProperties.SetName(hour, name + " 시"); AutomationProperties.SetName(minute, name + " 분");
+            Value = value;
+        }
+        public DateTime Value
+        {
+            get => (date.SelectedDate ?? DateTime.Today).Date.AddHours(Math.Max(0, hour.SelectedIndex)).AddMinutes(Math.Max(0, minute.SelectedIndex) * 5);
+            set { date.SelectedDate = value.Date; hour.SelectedIndex = value.Hour; minute.SelectedIndex = value.Minute / 5; }
+        }
+        public bool Chosen => date.SelectedDate is not null;
+        public string Text => Value.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+    }
     async Task Editor(Detail? round)
     {
-        var setup = await api.Get<Setup>("api/courses/setup");
+        var setup = await api.Get<Setup>("api/activities/setup");
         Header();
         body.Children.Add(AdminUi.Heading(round is null ? "새 신청 만들기" : "신청 수정", 20));
-        var form = new StackPanel { MaxWidth = 640, HorizontalAlignment = HorizontalAlignment.Left, Width = 640 };
+        var form = new StackPanel { MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left, Width = 720 };
         body.Children.Add(form);
-        TextBlock Caption(string text) { var c = AdminUi.Label(text, "Muted", 13); c.Margin = new Thickness(0, 14, 0, 6); return c; }
+        TextBlock Caption(string text) { var c = AdminUi.Label(text, "Muted", 13); c.Margin = new Thickness(0, 16, 0, 6); return c; }
         form.Children.Add(Caption("신청 이름"));
-        var title = new TextBox { Text = round?.Title ?? $"{DateTime.Today.Year + 1}학년도 선택과목 신청", MaxLength = 80 }; AutomationProperties.SetName(title, "신청 이름"); form.Children.Add(title);
-        var pair = new Grid(); pair.ColumnDefinitions.Add(new ColumnDefinition()); pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) }); pair.ColumnDefinitions.Add(new ColumnDefinition());
-        var left = new StackPanel(); var right = new StackPanel(); Grid.SetColumn(right, 2); pair.Children.Add(left); pair.Children.Add(right); form.Children.Add(pair);
-        left.Children.Add(Caption("신청하는 학년"));
-        var grade = new ComboBox { ItemsSource = new[] { 1, 2, 3 }.Select(g => $"{g}학년 ({setup.Grades.FirstOrDefault(c => c.Grade == g)?.Count ?? 0}명)").ToArray(), SelectedIndex = (round?.Grade ?? setup.Grades.Select(g => g.Grade).DefaultIfEmpty(1).First()) - 1 };
-        AutomationProperties.SetName(grade, "신청하는 학년"); left.Children.Add(grade);
-        right.Children.Add(Caption("마감일 (그날 밤 12시까지)"));
-        var closes = new DatePicker { SelectedDate = round is null ? DateTime.Today.AddDays(7) : DateTimeOffset.FromUnixTimeMilliseconds(round.Closes - 1).ToOffset(TimeSpan.FromHours(9)).Date, DisplayDateStart = DateTime.Today.AddDays(-1) };
-        AutomationProperties.SetName(closes, "마감일"); right.Children.Add(closes);
-        form.Children.Add(Caption("선택군 · 과목"));
-        var groups = new StackPanel(); form.Children.Add(groups);
-        void AddGroup(Group? g)
+        var title = new TextBox { Text = round?.Title ?? $"{DateTime.Today.Year + (DateTime.Today.Month >= 11 ? 1 : 0)}학년도 동아리 신청", MaxLength = 80 }; AutomationProperties.SetName(title, "신청 이름"); form.Children.Add(title);
+
+        form.Children.Add(Caption("신청하는 학년"));
+        var gradeLine = new WrapPanel(); form.Children.Add(gradeLine);
+        var chosen = round?.Grades ?? setup.Grades.Select(g => g.Grade).DefaultIfEmpty(1).ToArray();
+        var gradeBoxes = new[] { 1, 2, 3 }.Select(g => new CheckBox { Content = $"{g}학년 ({setup.Grades.FirstOrDefault(c => c.Grade == g)?.Count ?? 0}명)", IsChecked = chosen.Contains(g), Margin = new Thickness(0, 0, 18, 0), Tag = g }).ToArray();
+        foreach (var box in gradeBoxes) gradeLine.Children.Add(box);
+        int[] Picked() => gradeBoxes.Where(b => b.IsChecked == true).Select(b => (int)b.Tag).ToArray();
+
+        // One opening minute for the whole round unless the school lets grades start apart (3학년 first, say).
+        var tomorrow = DateTime.Today.AddDays(1);
+        DateTime At(long ms) => Local(ms).DateTime;
+        var apart = new CheckBox { Content = "학년마다 시작 시각 다르게", IsChecked = round is not null && round.Opens.Values.Distinct().Count() > 1, Margin = new Thickness(0, 16, 0, 0) };
+        form.Children.Add(apart);
+        var opens = new StackPanel(); form.Children.Add(opens);
+        var openAt = new Dictionary<int, Moment>();
+        Moment StartAt(int key) => openAt.TryGetValue(key, out var m) ? m : openAt[key] = new Moment(key == 0 ? "시작" : $"{key}학년 시작",
+            round?.Opens.GetValueOrDefault(key == 0 ? round.Opens.Keys.Min()! : key.ToString(CultureInfo.InvariantCulture)) is { } ms and > 0 ? At(ms) : openAt.GetValueOrDefault(0)?.Value ?? tomorrow.AddHours(9));
+        void Openings()
         {
-            var card = new StackPanel();
-            var top = new Grid(); top.ColumnDefinitions.Add(new ColumnDefinition()); top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) }); top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) }); top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) }); top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) }); top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var name = new TextBox { Text = g?.Name ?? $"선택군 {(char)('A' + groups.Children.Count)}", MaxLength = 40, ToolTip = "선택군 이름" }; AutomationProperties.SetName(name, "선택군 이름"); top.Children.Add(name);
-            var term = new ComboBox { ItemsSource = Terms, SelectedIndex = g?.Semester ?? 0, ToolTip = "이 선택군 과목을 듣는 학기. 결과의 ‘함께 듣는 학생 수’를 학기별로 나눠 봅니다." }; AutomationProperties.SetName(term, "듣는 학기"); Grid.SetColumn(term, 2); top.Children.Add(term);
-            var pick = new ComboBox { ItemsSource = Enumerable.Range(1, 10).Select(n => n + "과목 고르기").ToArray(), SelectedIndex = (g?.Pick ?? 1) - 1 }; AutomationProperties.SetName(pick, "고를 과목 수"); Grid.SetColumn(pick, 4); top.Children.Add(pick);
-            var drop = new Button { Content = "빼기", Margin = new Thickness(8, 0, 0, 0) }; Grid.SetColumn(drop, 5); top.Children.Add(drop); AutomationProperties.SetName(drop, "선택군 빼기");
-            card.Children.Add(top);
-            var head = CourseRows.Columns(); head.Margin = new Thickness(0, 12, 0, 4);
-            foreach (var (text, col) in new[] { ("과목 (이름을 적거나 ▾에서 고르기)", 0), ("교과(군)", 2), ("유형", 4) }) { var c = AdminUi.Label(text, "Faint", 12); Grid.SetColumn(c, col); head.Children.Add(c); }
-            var rows = new CourseRows(); card.Children.Add(head); card.Children.Add(rows);
-            foreach (var c in g?.Courses ?? []) rows.Add(c, g?.Kinds?.GetValueOrDefault(c));
-            if (rows.Children.Count == 0) { rows.Add(""); rows.Add(""); }
-            var addCourse = new Button { Content = "+ 과목 추가", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 2, 0, 0) };
-            addCourse.Click += (_, _) => rows.Add("", focus: true); card.Children.Add(addCourse);
-            var shell = AdminUi.Card(card, 16); shell.Margin = new Thickness(0, 0, 0, 10); shell.Tag = (name, pick, rows, term); groups.Children.Add(shell);
-            drop.Click += (_, _) => { if (groups.Children.Count > 1) groups.Children.Remove(shell); };
+            opens.Children.Clear();
+            foreach (var key in apart.IsChecked == true ? Picked() : [0])
+            {
+                var line = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+                var label = AdminUi.Label(key == 0 ? "시작" : $"{key}학년 시작", "Ink", 13); label.Width = 90; label.VerticalAlignment = VerticalAlignment.Center; line.Children.Add(label);
+                var moment = StartAt(key); (moment.Parent as Panel)?.Children.Remove(moment); line.Children.Add(moment); opens.Children.Add(line);
+            }
         }
-        foreach (var g in round?.Groups ?? [new Group("선택군 A", 1, [])]) AddGroup(g);
-        var more = new Button { Content = "+ 선택군 추가", HorizontalAlignment = HorizontalAlignment.Left }; more.Click += (_, _) => AddGroup(null); form.Children.Add(more);
-        if (round?.PublishedAt is not null) { var note = AdminUi.Label("저장하면 바뀐 내용이 학생 화면에 바로 반영됩니다. 제출한 학생이 있으면 학년·선택군·과목은 바꿀 수 없고, 신청 이름·마감일·학기만 바꿀 수 있습니다.", "Muted", 12); note.Margin = new Thickness(0, 14, 0, 0); form.Children.Add(note); }
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 20, 0, 0) };
+        apart.Click += (_, _) => Openings();
+        var closeLine = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        var closeLabel = AdminUi.Label("마감", "Ink", 13); closeLabel.Width = 90; closeLabel.VerticalAlignment = VerticalAlignment.Center; closeLine.Children.Add(closeLabel);
+        var closes = new Moment("마감", round is null ? tomorrow.AddDays(2).AddHours(17) : At(round.Closes)); closeLine.Children.Add(closes);
+        var max = new ComboBox { ItemsSource = Enumerable.Range(1, 10).Select(n => $"한 사람 {n}개까지").ToArray(), SelectedIndex = (round?.Max ?? 1) - 1, Width = 140, Margin = new Thickness(24, 0, 0, 0), ToolTip = "학생 한 명이 신청할 수 있는 활동 수" };
+        AutomationProperties.SetName(max, "한 사람이 신청할 수 있는 개수"); closeLine.Children.Add(max); form.Children.Add(closeLine);
+
+        form.Children.Add(Caption("활동 · 정원"));
+        var split = new CheckBox { Content = "정원을 학년마다 나누기", IsChecked = round?.Activities.Any(Split) == true, Margin = new Thickness(0, 0, 0, 8), ToolTip = "켜면 활동마다 학년별 정원을 따로 적습니다. 그 학년이 신청하지 않는 활동은 0으로 둡니다." };
+        form.Children.Add(split);
+        var head = new Grid { Margin = new Thickness(0, 0, 0, 4) }; form.Children.Add(head);
+        var rows = new StackPanel(); form.Children.Add(rows);
+        // Each line keeps the activity's id so its seats stay with it when names or order change.
+        Grid Line(Activity? a)
+        {
+            var line = new Grid { Margin = new Thickness(0, 0, 0, 6), Tag = a?.Id };
+            var name = new TextBox { Text = a?.Name ?? "", MaxLength = 40 }; AutomationProperties.SetName(name, "활동 이름"); line.Children.Add(name);
+            var note = new TextBox { Text = a?.Note ?? "", MaxLength = 60, ToolTip = "장소·담당 선생님 등 학생이 보는 한 줄 설명(비워도 됩니다)" }; AutomationProperties.SetName(note, "설명"); line.Children.Add(note);
+            foreach (var g in new[] { 0, 1, 2, 3 })
+            {
+                var seats = new TextBox { Text = a is null ? "" : Split(a) == (g != 0) ? a.Seats.GetValueOrDefault(g.ToString(CultureInfo.InvariantCulture)).ToString(CultureInfo.InvariantCulture) : "", Tag = g, TextAlignment = TextAlignment.Right };
+                AutomationProperties.SetName(seats, g == 0 ? "정원" : $"{g}학년 정원"); line.Children.Add(seats);
+            }
+            var drop = new Button { Content = "빼기", Padding = new Thickness(10, 3, 10, 3) }; AutomationProperties.SetName(drop, "활동 빼기"); line.Children.Add(drop);
+            drop.Click += (_, _) => rows.Children.Remove(line);
+            Arrange(line); return line;
+        }
+        // The seat boxes shown follow the grades of the round and whether seats are split.
+        void Arrange(Grid line)
+        {
+            var grades = split.IsChecked == true ? Picked() : [];
+            line.ColumnDefinitions.Clear();
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) }); line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
+            var column = 3;
+            foreach (var child in line.Children.OfType<FrameworkElement>())
+            {
+                if (child is TextBox { Tag: int g })
+                {
+                    var on = grades.Length == 0 ? g == 0 : grades.Contains(g);
+                    child.Visibility = on ? Visibility.Visible : Visibility.Collapsed; if (!on) continue;
+                    line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) }); line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+                    column += 2; Grid.SetColumn(child, column - 1);
+                }
+                else if (child is TextBox note && line.Children.IndexOf(note) == 1) Grid.SetColumn(note, 2);
+            }
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) }); line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(line.Children.OfType<Button>().First(), column + 1);
+        }
+        void Columns()
+        {
+            foreach (var line in rows.Children.OfType<Grid>()) Arrange(line);
+            head.Children.Clear(); head.ColumnDefinitions.Clear();
+            var sample = Line(null);
+            foreach (var c in sample.ColumnDefinitions) head.ColumnDefinitions.Add(new ColumnDefinition { Width = c.Width });
+            var grades = split.IsChecked == true ? Picked() : [];
+            var words = new List<(string, int)> { ("활동 이름", 0), ("설명 (학생에게 보임)", 2) };
+            var col = 3; foreach (var g in grades.Length == 0 ? [0] : grades) { col += 2; words.Add((g == 0 ? "정원" : $"{g}학년", col - 1)); }
+            foreach (var (text, at) in words) { var c = AdminUi.Label(text, "Faint", 12); Grid.SetColumn(c, at); head.Children.Add(c); }
+        }
+        split.Click += (_, _) => Columns();
+        foreach (var box in gradeBoxes) box.Click += (_, _) => { Openings(); Columns(); };
+        foreach (var a in round?.Activities ?? []) rows.Children.Add(Line(a));
+        if (rows.Children.Count == 0) { rows.Children.Add(Line(null)); rows.Children.Add(Line(null)); }
+        Columns();
+        var more = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        var add = new Button { Content = "+ 활동 추가", Margin = new Thickness(0, 0, 8, 0) }; add.Click += (_, _) => { var line = Line(null); rows.Children.Add(line); ((TextBox)line.Children[0]).Focus(); }; more.Children.Add(add);
+        var pasteOpen = new Button { Content = "엑셀에서 붙여넣기" }; more.Children.Add(pasteOpen); form.Children.Add(more);
+        var paste = new TextBox { AcceptsReturn = true, AcceptsTab = true, MinHeight = 80, MaxHeight = 200, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 4) };
+        AutomationProperties.SetName(paste, "붙여넣을 활동 목록");
+        var pasteHint = AdminUi.Label("엑셀에서 ‘활동 이름 · 정원 · 설명’ 순서의 칸을 복사해 붙여넣으세요. 학년마다 나눌 때는 ‘활동 이름 · 학년별 정원… · 설명’ 순서입니다.", "Faint", 12); pasteHint.Visibility = Visibility.Collapsed;
+        var pasteRead = new Button { Content = "붙여넣은 목록 넣기", HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 0, 0) }; pasteRead.SetResourceReference(StyleProperty, "PrimaryButton");
+        form.Children.Add(pasteHint); form.Children.Add(paste); form.Children.Add(pasteRead);
+        pasteOpen.Click += (_, _) => { paste.Visibility = pasteHint.Visibility = pasteRead.Visibility = Visibility.Visible; paste.Focus(); };
+        pasteRead.Click += (_, _) =>
+        {
+            var grades = split.IsChecked == true ? Picked() : [0]; var added = 0;
+            // Blank lines from the end of the copy, and lines whose seat cells are not numbers (a header row), are left out.
+            foreach (var cells in paste.Text.Split('\n').Select(l => l.TrimEnd('\r').Split('\t').Select(c => c.Trim()).ToArray()).Where(c => c[0].Length > 0))
+            {
+                var numbers = cells.Skip(1).Take(grades.Length).Select(c => int.TryParse(c.Replace("명", ""), out var n) ? n : -1).ToArray();
+                if (numbers.Length < grades.Length || numbers.Any(n => n < 0)) continue;
+                var seats = grades.Select((g, i) => (g, n: numbers[i])).ToDictionary(x => x.g.ToString(CultureInfo.InvariantCulture), x => x.n);
+                // An empty first line from "+ 활동 추가" is filled before new lines are made.
+                var blank = rows.Children.OfType<Grid>().FirstOrDefault(l => ((TextBox)l.Children[0]).Text.Length == 0 && l.Tag is null);
+                if (blank is not null) rows.Children.Remove(blank);
+                rows.Children.Add(Line(new Activity(null, cells[0], cells.Length > grades.Length + 1 ? cells[grades.Length + 1] : null, seats))); added++;
+            }
+            Say(added > 0 ? $"활동 {added}개를 넣었습니다. 확인한 뒤 ‘저장’을 누르세요." : "읽을 수 있는 줄이 없습니다. 활동 이름 다음 칸에 정원 숫자가 있어야 합니다.", added == 0);
+            if (added > 0) { paste.Text = ""; paste.Visibility = pasteHint.Visibility = pasteRead.Visibility = Visibility.Collapsed; }
+        };
+        if (round?.PublishedAt is not null) { var note = AdminUi.Label("저장하면 바뀐 내용이 학생 화면에 바로 반영됩니다. 이미 신청한 학생이 있는 활동은 뺄 수 없고(‘폐강’을 쓰세요), 정원을 신청한 학생 수보다 줄일 수 없습니다.", "Muted", 12); note.Margin = new Thickness(0, 14, 0, 0); form.Children.Add(note); }
+        var actions = new StackPanel { Orientation = Orientation.Horizontal };
         var save = new Button { Content = "저장" }; save.SetResourceReference(StyleProperty, "PrimaryButton");
         var cancel = new Button { Content = "취소", Margin = new Thickness(8, 0, 0, 0) };
-        actions.Children.Add(save); actions.Children.Add(cancel); form.Children.Add(actions);
+        actions.Children.Add(save); actions.Children.Add(cancel); footer.Child = actions; footer.Visibility = Visibility.Visible;
+        Openings();
         cancel.Click += async (_, _) => await Run(() => round is null ? Rounds() : ShowRound(round.Id, false));
         save.Click += async (_, _) => await Run(async () =>
         {
-            if (closes.SelectedDate is not { } day) throw new InvalidOperationException("마감일을 고르세요.");
-            var list = groups.Children.OfType<Border>().Select(b => ((TextBox Name, ComboBox Pick, CourseRows Rows, ComboBox Term))b.Tag).Select(t =>
+            var grades = Picked();
+            if (grades.Length == 0) throw new InvalidOperationException("신청하는 학년을 고르세요.");
+            var activities = rows.Children.OfType<Grid>().Where(l => ((TextBox)l.Children[0]).Text.Trim().Length > 0 || l.Tag is not null).Select(l =>
             {
-                var items = t.Rows.Items;
-                var kinds = items.Where(r => r.Kind.Any(k => k.Length > 0)).DistinctBy(r => r.Name).ToDictionary(r => r.Name, r => r.Kind);
-                return new Group(t.Name.Text, t.Pick.SelectedIndex + 1, items.Select(r => r.Name).ToArray(), t.Term.SelectedIndex, Kinds: kinds);
+                var name = ((TextBox)l.Children[0]).Text.Trim(); var note = ((TextBox)l.Children[1]).Text.Trim();
+                int Number(int g) { var text = l.Children.OfType<TextBox>().First(t => t.Tag is int x && x == g).Text.Trim(); return text.Length == 0 ? 0 : int.TryParse(text, out var n) ? n : throw new InvalidOperationException($"{name}: 정원은 숫자로 적으세요."); }
+                var seats = split.IsChecked == true ? grades.ToDictionary(g => g.ToString(CultureInfo.InvariantCulture), Number) : new Dictionary<string, int> { ["0"] = Number(0) };
+                return new { id = l.Tag as string, name, note, seats };
             }).ToArray();
-            var request = new { title = title.Text, grade = grade.SelectedIndex + 1, closes = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), groups = list };
-            var saved = await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, round is null ? "api/courses/rounds" : $"api/courses/rounds/{round.Id}", request);
+            var request = new { title = title.Text, grades, opens = grades.ToDictionary(g => g.ToString(CultureInfo.InvariantCulture), g => StartAt(apart.IsChecked == true ? g : 0).Text), closes = closes.Text, max = max.SelectedIndex + 1, activities };
+            var saved = await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, round is null ? "api/activities/rounds" : $"api/activities/rounds/{round.Id}", request);
             await ShowRound(saved.GetProperty("id").GetString()!, false); Say(round?.PublishedAt is null ? "저장했습니다. ‘학생 링크 만들기’를 누르면 학생 링크가 만들어집니다." : "저장하고 학생 화면에 반영했습니다.", false);
         }, round?.PublishedAt is null ? null : "학생 화면에 반영하는 중…");
     }
@@ -520,7 +657,7 @@ table{{width:100%;border-collapse:collapse;font-size:11.5pt}}th,td{{border:1px s
     // ── Roster ──
     async Task Roster()
     {
-        var students = await api.Get<Student[]>("api/courses/students");
+        var students = await api.Get<Student[]>("api/activities/students");
         Header("나이스 명단 올리기", Upload);
         var intro = AdminUi.Label("나이스에서 받은 학생 명단(.xlsx, .csv)을 올리거나, 엑셀에서 머리글(학년·반·번호·성명)까지 복사해 붙여넣으세요. 올린 학년의 명단만 바뀝니다.", "Muted", 13); intro.Margin = new Thickness(0, 0, 0, 12); body.Children.Add(intro);
         var paste = new TextBox { AcceptsReturn = true, AcceptsTab = true, MinHeight = 90, MaxHeight = 200, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 8) };
@@ -528,12 +665,12 @@ table{{width:100%;border-collapse:collapse;font-size:11.5pt}}th,td{{border:1px s
         var read = new Button { Content = "붙여넣은 명단 읽기", Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 12) }; read.SetResourceReference(StyleProperty, "PrimaryButton");
         var open = new Button { Content = "붙여넣기로 넣기", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 12) };
         open.Click += (_, _) => { paste.Visibility = read.Visibility = Visibility.Visible; open.Visibility = Visibility.Collapsed; paste.Focus(); };
-        read.Click += async (_, _) => await Run(async () => await Confirm(await api.Send<Read>(HttpMethod.Post, "api/courses/students/read", new { text = paste.Text })), "명단을 읽는 중…");
+        read.Click += async (_, _) => await Run(async () => await Confirm(await api.Send<Read>(HttpMethod.Post, "api/activities/students/read", new { text = paste.Text })), "명단을 읽는 중…");
         body.Children.Add(open); body.Children.Add(paste); body.Children.Add(read);
         if (students.Length == 0) { body.Children.Add(AdminUi.EmptyCard("학생 명단이 비어 있습니다", "나이스 명단을 올리면 학년·반·번호·이름이 들어갑니다.")); AddForm(); return; }
         var grades = students.Select(s => s.Grade).Distinct().Order().ToArray(); if (!grades.Contains(rosterGrade)) rosterGrade = grades[0];
         var classes = students.Where(s => s.Grade == rosterGrade).Select(s => s.ClassNo).Distinct().Order().ToArray(); if (!classes.Contains(rosterClass)) rosterClass = classes[0];
-        WrapPanel Chips(System.Collections.Generic.IEnumerable<(string Label, bool On, Action Pick)> items)
+        WrapPanel Chips(IEnumerable<(string Label, bool On, Action Pick)> items)
         {
             var row = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
             foreach (var (label, on, pick) in items)
@@ -555,8 +692,8 @@ table{{width:100%;border-collapse:collapse;font-size:11.5pt}}th,td{{border:1px s
             var drop = new Button { Content = "빼기", Padding = new Thickness(10, 3, 10, 3) }; AutomationProperties.SetName(drop, s.Name + " 명단에서 빼기"); Grid.SetColumn(drop, 2); line.Children.Add(drop);
             drop.Click += async (_, _) => await Run(async () =>
             {
-                if (Notice.Show(this, $"{s.Grade}학년 {s.ClassNo}반 {s.Number}번 {s.Name} 학생을 명단에서 뺄까요?\n\n받은 링크가 더 이상 열리지 않고, 제출 내용도 함께 지워집니다.", "학생 빼기", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-                await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, $"api/courses/students/{s.Id}/delete"); await Roster(); Say(s.Name + " 학생을 뺐습니다. 이미 보낸 신청에서도 이 학생 링크와 제출 내용을 지웠습니다.", false);
+                if (Notice.Show(this, $"{s.Grade}학년 {s.ClassNo}반 {s.Number}번 {s.Name} 학생을 명단에서 뺄까요?\n\n받은 링크가 더 이상 열리지 않고, 받은 자리도 비워집니다.", "학생 빼기", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, $"api/activities/students/{s.Id}/delete"); await Roster(); Say(s.Name + " 학생을 뺐습니다. 이미 보낸 신청에서도 이 학생 링크를 지우고 자리를 비웠습니다.", false);
             });
             var cell = new Border { Child = line, Padding = new Thickness(16, 8, 12, 8), BorderThickness = new Thickness(0, 0, 0, 1) }; cell.SetResourceReference(Border.BorderBrushProperty, "Line"); table.Children.Add(cell);
         }
@@ -574,7 +711,7 @@ table{{width:100%;border-collapse:collapse;font-size:11.5pt}}th,td{{border:1px s
         add.Click += async (_, _) => await Run(async () =>
         {
             int Number(TextBox box) => int.TryParse(box.Text.Trim(), out var n) ? n : 0;
-            await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, "api/courses/students", new { grade = Number(grade), classNo = Number(room), number = Number(number), name = name.Text });
+            await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, "api/activities/students", new { grade = Number(grade), classNo = Number(room), number = Number(number), name = name.Text });
             rosterGrade = Number(grade); rosterClass = Number(room); await Roster(); Say(name.Text.Trim() + " 학생을 더했습니다. 이미 링크를 보낸 신청이 있으면 이 학생 링크도 만들었으니 ‘링크 목록 저장’으로 받아 전해 주세요.", false);
         });
         line.Children.Add(add); body.Children.Add(line);
@@ -587,7 +724,7 @@ table{{width:100%;border-collapse:collapse;font-size:11.5pt}}th,td{{border:1px s
         using var form = new MultipartFormDataContent();
         await using var stream = File.OpenRead(dialog.FileName);
         form.Add(new StreamContent(stream), "file", Path.GetFileName(dialog.FileName));
-        await Confirm(await api.Send<Read>(HttpMethod.Post, "api/courses/students/read", content: form));
+        await Confirm(await api.Send<Read>(HttpMethod.Post, "api/activities/students/read", content: form));
     }
     async Task Confirm(Read read)
     {
@@ -595,10 +732,10 @@ table{{width:100%;border-collapse:collapse;font-size:11.5pt}}th,td{{border:1px s
         var grades = read.Students.Select(s => s.Grade).Distinct().Order().ToArray();
         var text = $"읽은 명단: {string.Join(", ", byGrade)}\n읽은 칸: {read.Columns}" + (read.Skipped > 0 ? $"\n학생으로 읽지 않은 줄: {read.Skipped}줄(합계·빈칸 등)" : "") +
                    $"\n첫 학생: {read.Students[0].Grade}학년 {read.Students[0].ClassNo}반 {read.Students[0].Number}번 {read.Students[0].Name}" +
-                   $"\n\n{string.Join("·", grades)}학년 명단을 이 내용으로 바꿀까요?\n반·번호·이름이 그대로인 학생은 받은 링크와 제출 내용이 그대로 남고, 여기에 없는 학생은 명단에서 빠집니다.";
+                   $"\n\n{string.Join("·", grades)}학년 명단을 이 내용으로 바꿀까요?\n반·번호·이름이 그대로인 학생은 받은 링크와 자리가 그대로 남고, 여기에 없는 학생은 명단에서 빠집니다.";
         Say("", false);
         if (Notice.Show(this, text, "명단 넣기", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-        var done = await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, "api/courses/students/import", new { grades, students = read.Students });
+        var done = await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, "api/activities/students/import", new { grades, students = read.Students });
         rosterGrade = grades[0]; rosterClass = 0; await Roster();
         Say($"명단을 넣었습니다. 새로 들어온 학생 {done.GetProperty("added").GetInt32()}명, 빠진 학생 {done.GetProperty("removed").GetInt32()}명. 이미 보낸 신청에도 바로 반영했습니다.", false);
     }
@@ -618,7 +755,7 @@ table{{width:100%;border-collapse:collapse;font-size:11.5pt}}th,td{{border:1px s
     // ── Google connection: paste the generated script once, deploy it, paste its address back ──
     async Task Connect()
     {
-        var setup = await api.Get<Setup>("api/courses/setup");
+        var setup = await api.Get<Setup>("api/activities/setup");
         Header();
         var state = setup.Connected ? setup.ScriptCurrent ? AdminUi.Badge("연결됨", "Success") : AdminUi.Badge("스크립트 다시 붙여넣기 필요", "Warning") : AdminUi.Badge("아직 연결 안 됨", "Neutral");
         var top = new WrapPanel { Margin = new Thickness(0, 0, 0, 14) }; state.VerticalAlignment = VerticalAlignment.Center; top.Children.Add(state);
@@ -635,27 +772,27 @@ table{{width:100%;border-collapse:collapse;font-size:11.5pt}}th,td{{border:1px s
             var text = new StackPanel(); Grid.SetColumn(text, 1); text.Children.Add(AdminUi.Heading(title, 15)); var d = AdminUi.Label(detail, "Muted", 13); d.Margin = new Thickness(0, 4, 0, 0); text.Children.Add(d); grid.Children.Add(text);
             var card = AdminUi.Card(grid, 18); card.Margin = new Thickness(0, 0, 0, 10); steps.Children.Add(card); return text;
         }
-        Step(1, "수강신청용 구글 계정으로 로그인", "학교 도메인 계정은 ‘모든 사용자’ 공개가 막혀 있는 경우가 많아, 학교 이름으로 개인 구글 계정을 하나 만들어 쓰는 것을 권합니다. 이 계정의 비밀번호는 담당 선생님끼리 인계하세요.");
+        Step(1, "신청용 구글 계정으로 로그인", "학교 도메인 계정은 ‘모든 사용자’ 공개가 막혀 있는 경우가 많아, 학교 이름으로 개인 구글 계정을 하나 만들어 쓰는 것을 권합니다. 이 계정의 비밀번호는 담당 선생님끼리 인계하세요.");
         var second = Step(2, "새 스크립트에 코드 붙여넣기", "브라우저에서 script.google.com의 새 프로젝트를 열고, 원래 있던 코드를 모두 지운 뒤 아래 ‘코드 복사’로 복사한 코드를 붙여넣고 저장(Ctrl+S)합니다.");
         var buttons = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
         var copy = new Button { Content = "코드 복사", Margin = new Thickness(0, 0, 8, 0) }; copy.SetResourceReference(StyleProperty, "PrimaryButton");
         copy.Click += async (_, _) => await Run(async () =>
         {
-            var script = await api.Get<System.Text.Json.JsonElement>("api/courses/script");
+            var script = await api.Get<System.Text.Json.JsonElement>("api/activities/script");
             try { Clipboard.SetText(script.GetProperty("code").GetString()!); } catch (System.Runtime.InteropServices.ExternalException) { throw new InvalidOperationException("클립보드를 쓰지 못했습니다. 다시 눌러 주세요."); }
             Say("코드를 복사했습니다. 이 코드에는 학교 서버와 구글을 잇는 열쇠가 들어 있으니 다른 곳에 붙여넣지 마세요.", false);
         });
         var browse = new Button { Content = "브라우저에서 새 스크립트 열기" }; AutomationProperties.SetName(browse, "브라우저에서 새 스크립트 열기");
         browse.Click += (_, _) => { try { Process.Start(new ProcessStartInfo("https://script.google.com/home/projects/create") { UseShellExecute = true }); } catch (System.ComponentModel.Win32Exception) { Say("브라우저를 열지 못했습니다. 주소창에 script.google.com 을 직접 입력하세요.", true); } };
         buttons.Children.Add(copy); buttons.Children.Add(browse); second.Children.Add(buttons);
-        Step(3, "웹 앱으로 배포", "오른쪽 위 ‘배포 → 새 배포’에서 톱니바퀴를 눌러 ‘웹 앱’을 고릅니다. ‘액세스 권한이 있는 사용자’를 ‘모든 사용자’로 바꾸고 배포합니다. ‘액세스 승인’을 눌러 계정을 고르고 허용합니다(‘Google에서 확인하지 않은 앱’ 경고가 나오면 ‘고급 → 이동’).");
+        Step(3, "웹 앱으로 배포", "오른쪽 위 ‘배포 → 새 배포’에서 톱니바퀴를 눌러 ‘웹 앱’을 고릅니다. ‘다음 사용자 인증 정보로 실행’은 ‘나’, ‘액세스 권한이 있는 사용자’는 ‘모든 사용자’로 바꾸고 배포합니다. 이 코드는 구글 드라이브나 시트를 쓰지 않아 보통 권한을 묻지 않습니다(묻는 창이 나오면 계정을 고르고 허용).");
         var fourth = Step(4, "웹 앱 URL 붙여넣기", "배포가 끝나면 나오는 ‘웹 앱 URL’(…/exec로 끝남)을 복사해 아래에 붙여넣고 ‘연결 확인’을 누릅니다.");
         var line = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
         var check = new Button { Content = "연결 확인", Margin = new Thickness(8, 0, 0, 0) }; check.SetResourceReference(StyleProperty, "PrimaryButton"); DockPanel.SetDock(check, Dock.Right); line.Children.Add(check);
         var url = new TextBox { Text = setup.ScriptUrl }; AutomationProperties.SetName(url, "웹 앱 URL"); line.Children.Add(url); fourth.Children.Add(line);
         check.Click += async (_, _) => await Run(async () =>
         {
-            var result = await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, "api/courses/connect", new { url = url.Text });
+            var result = await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, "api/activities/connect", new { url = url.Text });
             await Connect(); Say(result.GetProperty("scriptCurrent").GetBoolean() ? "연결되었습니다. 이제 ‘신청 · 결과’에서 신청을 만들 수 있습니다." : "연결은 되었지만 붙여넣은 코드가 옛 버전입니다. 코드를 다시 복사해 붙여넣고 ‘배포 → 배포 관리 → 새 버전’으로 다시 배포하세요.", !result.GetProperty("scriptCurrent").GetBoolean());
         }, "구글 스크립트에 연결하는 중…");
         var after = AdminUi.Label("교무톡이 업데이트되어 코드가 바뀌면 ‘스크립트 다시 붙여넣기 필요’가 표시됩니다. 그때는 2번처럼 코드를 다시 붙여넣고 ‘배포 → 배포 관리 → 수정 → 새 버전’으로 배포하면 주소는 그대로입니다.", "Faint", 12);

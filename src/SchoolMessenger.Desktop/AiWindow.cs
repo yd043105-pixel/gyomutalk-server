@@ -39,7 +39,7 @@ public sealed class AiWindow : Window
     {
         stack.Children.Clear();
         stack.Children.Add(AdminUi.Heading("AI 연결", 22));
-        var intro = AdminUi.Label("메시지의 ‘AI로 다듬기’와 수강신청 분반 편성의 ‘AI로 설명 듣기’에 씁니다. 선생님 본인의 계정이나 열쇠를 이 PC에 연결합니다.", "Muted", 13);
+        var intro = AdminUi.Label("메시지의 ‘AI로 다듬기’에 씁니다. 선생님 본인의 계정이나 열쇠를 이 PC에 연결합니다.", "Muted", 13);
         intro.TextWrapping = TextWrapping.Wrap; intro.Margin = new Thickness(0, 6, 0, 16); stack.Children.Add(intro);
         if (reason is not null && !Ai.Ready)
         {
