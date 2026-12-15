@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Controls;
 
 namespace SchoolMessenger.Desktop;
 public sealed partial class LocalServerWindow
@@ -77,6 +78,24 @@ public sealed partial class LocalServerWindow
         foreach(var card in updateRestart){card.Host.StartWhenStopped();await Start(card);}updateRestart.Clear();Refresh();
     }
     internal void CompleteUpdateShutdown(){quitting=true;Close();Application.Current.Shutdown();}
+    // A new version kept for the night: a line above the administrator's name with 지금 설치 (warning colour once it has
+    // waited three days).
+    readonly TextBlock waitingText=AdminUi.Label("","Ink",12);
+    Border? waitingCard;
+    Border WaitingCard()
+    {
+        var panel=new StackPanel();panel.Children.Add(waitingText);
+        var install=new Button{Content="지금 설치",HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,8,0,0)};
+        install.Click+=(_,_)=>DesktopUpdater.InstallNow();panel.Children.Add(install);
+        waitingCard=AdminUi.Card(panel,10);waitingCard.CornerRadius=new CornerRadius(8);waitingCard.Margin=new Thickness(0,0,0,6);waitingCard.Visibility=Visibility.Collapsed;
+        return waitingCard;
+    }
+    internal void ShowWaitingUpdate(string? text,bool overdue)
+    {
+        if(waitingCard is null)return;
+        waitingText.Text=text??"";waitingText.SetResourceReference(TextBlock.ForegroundProperty,overdue?"Warning":"Ink");
+        waitingCard.Visibility=text is null?Visibility.Collapsed:Visibility.Visible;
+    }
     async Task ResumeAfterUpdate()
     {
         var resume=Path.Combine(directory,"update-resume.json");

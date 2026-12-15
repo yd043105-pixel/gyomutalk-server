@@ -34,10 +34,9 @@ internal static class DesktopUpdater
     static readonly HttpClient download=new(){Timeout=TimeSpan.FromMinutes(30)};
     static Task<bool>? preparation;
     static string? staged;
-    // When the program opened (a version found then is installed within the next minutes), and whether the install
-    // under way began from the administrator stopping every server.
+    // Whether the install under way began from the administrator stopping every server.
     // lastDownload: when the automatic install last began downloading, so a failing download is not repeated every minute.
-    static DateTime opened,lastDownload;
+    static DateTime lastDownload;
     static bool afterStop;
     internal static void Start(Window window,bool manager)
     {
@@ -68,16 +67,16 @@ internal static class DesktopUpdater
             // Looked for as soon as the program opens, on the sign-in screen, so the offer does not pop up over a name being typed.
             var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
             // Every start looks for a new version once. A program left running looks again a day after the last look, and a
-            // server PC that installs by itself every hour, so a version released during the day is waiting by the evening.
-            var started=true;opened=DateTime.UtcNow;
+            // server PC that installs by itself every hour, so a version released during the day is waiting by the night.
+            var started=true;
             timer.Tick+=(_,_)=>
             {
                 timer.Interval=TimeSpan.FromMinutes(1);
                 var every=Unattended?TimeSpan.FromHours(1):TimeSpan.FromDays(1);
                 if(enabled&&(started||DateTimeOffset.UtcNow-LastCheck()>every))_=Check(owner,false,null,started);
-                // Servers still starting when the program opened put the install off by a minute or two, not until the evening.
-                // In the evening a download that failed is tried again an hour later.
-                else if(pending is not null&&(DateTime.UtcNow-opened<TimeSpan.FromMinutes(10)&&lastDownload==default||Quiet()&&DateTime.UtcNow-lastDownload>=TimeSpan.FromHours(1)))_=AutoInstall();
+                // A version kept during the day is installed once the night comes; servers still starting or a window left
+                // open put it off by a minute, and a download that failed is tried again an hour later.
+                else if(pending is not null&&Quiet()&&DateTime.UtcNow-lastDownload>=TimeSpan.FromHours(1))_=AutoInstall();
                 started=false;
             };timer.Start();
             CleanStaged(Folder);
@@ -122,8 +121,8 @@ internal static class DesktopUpdater
         if(product=="server")
         {
             var install=new CheckBox{Content="새 버전을 자동으로 설치",IsChecked=taskReady&&autoInstall,IsEnabled=taskReady,Margin=new Thickness(0,10,0,0)};
-            install.Click+=(_,_)=>{try{Directory.CreateDirectory(Folder);File.WriteAllText(Path.Combine(Folder,"automatic.txt"),install.IsChecked==true?"true":"false");autoInstall=install.IsChecked==true;if(!autoInstall)pending=null;}catch(IOException e){install.IsChecked=autoInstall;Notice.Show(dialog,e.Message,"설정 저장 실패");}};panel.Children.Add(install);
-            var when=AdminUi.Label(taskReady?"관리자 프로그램을 켤 때나 평일 저녁 6시~아침 7시·주말에 새 버전이 있으면, 서버를 멈추고 백업한 뒤 설치하고 다시 켭니다. 낮에도 서버를 모두 멈추면 그때 설치합니다. Windows 확인 창은 뜨지 않습니다.":"이 PC에서는 쓸 수 없습니다. 서버 설치파일을 기본 설치 폴더에 한 번 다시 설치하면 켜집니다.","Muted",12);
+            install.Click+=(_,_)=>{try{Directory.CreateDirectory(Folder);File.WriteAllText(Path.Combine(Folder,"automatic.txt"),install.IsChecked==true?"true":"false");autoInstall=install.IsChecked==true;if(!autoInstall){pending=null;ShowWaiting(null,0);}}catch(IOException e){install.IsChecked=autoInstall;Notice.Show(dialog,e.Message,"설정 저장 실패");}};panel.Children.Add(install);
+            var when=AdminUi.Label(taskReady?"평일 밤 10시~아침 7시와 주말에 새 버전이 있으면, 서버를 멈추고 백업한 뒤 설치하고 다시 켭니다. 낮에 찾은 새 버전은 왼쪽 아래에 보이고, ‘지금 설치’를 누르거나 서버를 모두 멈추면 그때 설치합니다. Windows 확인 창은 뜨지 않습니다.":"이 PC에서는 쓸 수 없습니다. 서버 설치파일을 기본 설치 폴더에 한 번 다시 설치하면 켜집니다.","Muted",12);
             when.TextWrapping=TextWrapping.Wrap;when.Margin=new Thickness(26,4,0,0);panel.Children.Add(when);
         }
         var note=AdminUi.Label("학교 네트워크에서 GitHub 연결을 허용해야 합니다.","Muted",12);note.Margin=new Thickness(0,8,0,0);panel.Children.Add(note);
@@ -136,12 +135,14 @@ internal static class DesktopUpdater
     // served, so a new version is offered right away (and installed after a short countdown) instead of in the evening.
     internal static void ServersStopped(){if(initialized&&enabled&&product=="server")_=Check(owner,false,null,false,true);}
     // What a version found by a check leads to: "offer" (the window with 이 버전 건너뛰기), "countdown" (the window installs by
-    // itself after 10 seconds unless 나중에), "install" (downloaded and installed with no window) or "wait" (kept for the evening,
-    // or until the servers are stopped). Each version goes the automatic ways once; after a failure it is offered.
-    internal static string Route(bool manual,bool startup,bool stopped,bool server,bool unattended,bool tried,bool quiet)
+    // itself after 10 seconds unless 나중에), "install" (downloaded and installed with no window) or "wait" (kept for the night,
+    // or until the servers are stopped). A server PC never installs by itself during a school day, not even when the program
+    // has just opened (a PC restarted in the morning); a version that has waited three days is offered when it opens.
+    // Each version goes the automatic ways once; after a failure it is offered.
+    internal static string Route(bool manual,bool startup,bool stopped,bool server,bool unattended,bool tried,bool quiet,bool overdue=false)
     {
         if(manual||tried)return "offer";
-        if(server)return !unattended?"offer":stopped?"countdown":startup||quiet?"install":"wait";
+        if(server)return !unattended?"offer":stopped?"countdown":quiet?"install":startup&&overdue?"offer":"wait";
         return startup?"countdown":"offer";
     }
     // Each update copies its installer (50~140 MB) into a folder of its own; once it has run (result.txt written) or a day has
@@ -167,9 +168,10 @@ internal static class DesktopUpdater
             try{Directory.CreateDirectory(Folder);File.WriteAllText(Path.Combine(Folder,"last-check.txt"),DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString());}catch(IOException){}
             before?.Invoke();from=from is {IsVisible:true}?from:owner;
             if(offer is null||offer.Version<=Version.Parse(current)){if(manual)Notice.Show(from,"최신 버전("+current+")을 사용하고 있습니다.","프로그램 업데이트");return;}
-            var route=Route(manual,startup,stopped,product=="server",Unattended,TriedAutomatically(offer),Quiet());
-            // Installed right away when the program has just opened or in the evening, at night or at the weekend; otherwise kept.
-            if(route is "install" or "wait"){pending=offer;if(route=="install")await AutoInstall();return;}
+            var days=Unattended?WaitedDays(offer):0;
+            var route=Route(manual,startup,stopped,product=="server",Unattended,TriedAutomatically(offer),Quiet(),days>=OverdueDays);
+            // Installed right away at night or at the weekend; otherwise kept, and shown with 지금 설치 in the 관리자 프로그램.
+            if(route is "install" or "wait"){pending=offer;ShowWaiting(route=="wait"?offer:null,days);if(route=="install")await AutoInstall();return;}
             // The teacher program just opened, or a server PC whose servers were all just stopped: a few lines about the new
             // version, then it installs by itself unless 나중에 is chosen.
             var automatic=route=="countdown";
@@ -352,7 +354,29 @@ internal static class DesktopUpdater
         return null;
     }
     internal static bool Arrived(string? target,string current)=>Version.TryParse(target,out var wanted)&&Version.TryParse(current,out var now)&&now>=wanted;
-    static bool Quiet(){var now=DateTime.Now;return now.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday||now.Hour>=18||now.Hour<7;}
+    // When a server PC may stop its servers to install: weekday nights from 10 p.m. to 7 a.m. and the weekend.
+    static bool Quiet(){var now=DateTime.Now;return now.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday||now.Hour>=22||now.Hour<7;}
+    // A version kept for the night shows in the 관리자 프로그램 with 지금 설치. One still waiting after three days (a server PC
+    // switched off at night) says so in its line, and the next time the program opens it is offered.
+    internal const int OverdueDays=3;
+    static int WaitedDays(UpdateOffer offer)
+    {
+        var path=Path.Combine(Folder,"waiting.txt");
+        try
+        {
+            var parts=File.Exists(path)?File.ReadAllText(path).Split('|'):[];
+            if(parts.Length==2&&parts[0]==offer.Version.ToString()&&long.TryParse(parts[1],out var since))return Math.Max(0,(int)(DateTimeOffset.UtcNow-DateTimeOffset.FromUnixTimeSeconds(since)).TotalDays);
+            Directory.CreateDirectory(Folder);File.WriteAllText(path,offer.Version+"|"+DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        }
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException or ArgumentException){}
+        return 0;
+    }
+    internal static string WaitingText(string version,int days)=>days>=OverdueDays
+        ?"새 버전 "+version+" · "+days+"일째 설치 못 함. 밤 10시 이후에도 서버 PC를 켜 두세요."
+        :"새 버전 "+version+" · 오늘 밤 10시 이후 자동 설치";
+    static void ShowWaiting(UpdateOffer? offer,int days)=>Application.Current?.Dispatcher.BeginInvoke(new Action(()=>(owner as LocalServerWindow)?.ShowWaitingUpdate(offer is null?null:WaitingText(offer.Version.ToString(),days),days>=OverdueDays)));
+    // 지금 설치: the same window as 업데이트 확인 → 지금 확인, so the administrator sees what changes before the servers stop.
+    internal static void InstallNow(){if(initialized)_=Check(owner,true);}
     static bool TriedAutomatically(UpdateOffer offer){try{return File.ReadAllText(Path.Combine(Folder,"automatic-attempt.txt"))==offer.Version.ToString();}catch(Exception e)when(e is IOException or UnauthorizedAccessException){return false;}}
     static bool TaskRegistered()
     {
@@ -378,7 +402,7 @@ internal static class DesktopUpdater
             {response.EnsureSuccessStatusCode();await using var target=File.Create(file);await response.Content.CopyToAsync(target);}
             if(new FileInfo(file).Length!=offer.Length)return;
             if(manager.UpdateBusy)return;
-            pending=null;
+            pending=null;ShowWaiting(null,0);
             if(!(prepared=await manager.PrepareForUpdate(true)))return;
             File.WriteAllText(Path.Combine(Folder,"automatic-attempt.txt"),offer.Version.ToString());
             // Nobody saw the offer window, so its few lines are shown once the new version is running.

@@ -126,12 +126,14 @@ public partial class MainWindow
         var started = DateTime.UtcNow;
         var automatic = DesktopUpdater.ShowOffer(this, brief, "0.0.9", "교무톡", dialog => Dispatcher.BeginInvoke(new Action(() => SavePreview(dialog, "artifacts/update-offer-automatic-preview.png")), System.Windows.Threading.DispatcherPriority.ApplicationIdle), countdown: 2);
         if (automatic != "install" || DateTime.UtcNow - started < TimeSpan.FromSeconds(1.5)) throw new InvalidOperationException("시작할 때 업데이트 자동 설치(카운트다운) 오류");
-        // Where a found version goes. A server PC that installs by itself: at once when the program opens or in the evening,
-        // kept during the day, and offered with the countdown the moment the administrator stops every server.
+        // Where a found version goes. A server PC that installs by itself: at night or at the weekend, kept during the day
+        // even when the program has just opened, offered when it opens after three days of waiting, and offered with the
+        // countdown the moment the administrator stops every server.
         (bool manual, bool startup, bool stopped, bool server, bool unattended, bool tried, bool quiet, string expected)[] routes =
         [
             (true, false, false, true, true, false, false, "offer"),
-            (false, true, false, true, true, false, false, "install"),
+            (false, true, false, true, true, false, false, "wait"),
+            (false, true, false, true, true, false, true, "install"),
             (false, false, false, true, true, false, true, "install"),
             (false, false, false, true, true, false, false, "wait"),
             (false, false, true, true, true, false, false, "countdown"),
@@ -143,6 +145,11 @@ public partial class MainWindow
         ];
         foreach (var r in routes)
             if (DesktopUpdater.Route(r.manual, r.startup, r.stopped, r.server, r.unattended, r.tried, r.quiet) != r.expected) throw new InvalidOperationException("업데이트 경로 오류: " + r);
+        if (DesktopUpdater.Route(false, true, false, true, true, false, false, true) != "offer" || DesktopUpdater.Route(false, false, false, true, true, false, false, true) != "wait"
+            || DesktopUpdater.Route(false, true, false, true, true, false, true, true) != "install" || DesktopUpdater.Route(false, true, true, true, true, false, false, true) != "countdown")
+            throw new InvalidOperationException("사흘 기다린 업데이트 경로 오류");
+        if (!DesktopUpdater.WaitingText("0.2.1", 0).Contains("밤 10시 이후 자동 설치") || !DesktopUpdater.WaitingText("0.2.1", DesktopUpdater.OverdueDays).Contains("3일째"))
+            throw new InvalidOperationException("밤 설치 안내 문구 오류");
         var stoppedChoice = DesktopUpdater.ShowOffer(this, brief, "0.0.9", "교무톡 관리자", dialog => Dispatcher.BeginInvoke(new Action(() => SavePreview(dialog, "artifacts/update-offer-stopped-preview.png")), System.Windows.Threading.DispatcherPriority.ApplicationIdle), countdown: 2, note: DesktopUpdater.StoppedNote);
         if (stoppedChoice != "install") throw new InvalidOperationException("서버를 멈춘 뒤 업데이트 안내 오류");
         // A server PC installs by itself with nobody watching, so the note afterwards carries the few lines instead.

@@ -115,6 +115,14 @@ public sealed partial class LocalServerWindow
             check(install.IsEnabled==ready&&install.IsChecked==ready&&ViewControls<TextBlock>(updates).Any(t=>t.Text.Contains(ready?"Windows 확인 창은 뜨지 않습니다":"이 PC에서는 쓸 수 없습니다")),ready?"a server PC with the update task installs new versions automatically unless turned off":"a server PC without the update task says how to get automatic installs");
             capture(ready?"administrator-updates.png":"administrator-updates-unavailable.png",updates);updates.Close();
         }
+        // A version found during the day waits for the night: a line with 지금 설치 above the administrator, warning after three days.
+        foreach(var days in new[]{0,DesktopUpdater.OverdueDays})
+        {
+            ShowWaitingUpdate(DesktopUpdater.WaitingText("0.0.9",days),days>0);await Task.Delay(200);UpdateLayout();
+            check(waitingCard is {IsVisible:true}&&ViewControls<Button>(waitingCard).Any(b=>b.Content?.ToString()=="지금 설치")&&waitingText.ActualWidth<=waitingCard.ActualWidth,days==0?"a version found during the day shows 'tonight after 10' with 지금 설치 in the side rail":"a version waiting three days says the server PC may be off at night");
+            capture(days==0?"administrator-update-waiting.png":"administrator-update-overdue.png",this);
+        }
+        ShowWaitingUpdate(null,false);await Task.Delay(100);check(waitingCard is {IsVisible:false},"the waiting line goes once the version is installed");
         await source.Send<JsonElement>(HttpMethod.Post,"api/admin/users/"+stoppedId+"/delete");await OpenAdministration("members","office");
         await Wait(()=>HasText("교직원·권한")&&!ViewControls<Button>(administrationView).Any(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="중지된 가상교사 계정 설정"),"삭제한 계정이 목록에 남아 있습니다.");
         check(true,"a stopped account offers 계정 삭제 and a deleted account leaves the staff list");
