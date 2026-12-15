@@ -29,7 +29,12 @@ public sealed partial class OfficeWindow
         System.Windows.Automation.AutomationProperties.SetName(byLesson,"교시로 예약");System.Windows.Automation.AutomationProperties.SetName(byClock,"야간 시각으로 예약");modes.Children.Add(byLesson);modes.Children.Add(byClock);body.Children.Add(modes);
         var lessonPanel=new StackPanel();var clockPanel=new StackPanel();body.Children.Add(lessonPanel);body.Children.Add(clockPanel);
         column=lessonPanel;
-        var grade=Put("학년 (3학년은 점심시간과 4교시가 다릅니다)",new ComboBox{ItemsSource=new[]{"1학년","2학년","3학년"},SelectedIndex=existing is{} old&&old.TryGetProperty("grade",out var g)?Math.Clamp(g.GetInt32()-1,0,2):0});
+        // Several grades can share one booking (1·2학년 합동). The lessons then run from the earliest grade's start to the latest grade's end.
+        var saved=existing is{} old?BookedGrades(old):[1];
+        var gradeChecks=Enumerable.Range(1,3).Select(n=>new CheckBox{Content=n+"학년",IsChecked=saved.Contains(n),Margin=new Thickness(0,4,20,4)}).ToArray();
+        var gradeRow=new WrapPanel();foreach(var check in gradeChecks){System.Windows.Automation.AutomationProperties.SetName(check,check.Content+" 예약");gradeRow.Children.Add(check);}
+        Put("학년 · 여러 학년을 함께 고를 수 있습니다 (3학년은 점심시간과 4교시가 다릅니다)",gradeRow);
+        int[] Grades()=>gradeChecks.Select((check,i)=>(check,i)).Where(x=>x.check.IsChecked==true).Select(x=>x.i+1).ToArray();
         column=null;
         var first=new ComboBox{DisplayMemberPath="Name"};var lastPeriod=new ComboBox{DisplayMemberPath="Name"};
         var lessonPair=new Grid();lessonPair.ColumnDefinitions.Add(new ColumnDefinition());lessonPair.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(12)});lessonPair.ColumnDefinitions.Add(new ColumnDefinition());lessonPanel.Children.Add(lessonPair);
@@ -41,12 +46,12 @@ public sealed partial class OfficeWindow
         var rule=AdminUi.Label("","Faint",12);rule.TextWrapping=TextWrapping.Wrap;rule.Margin=new Thickness(0,10,0,0);body.Children.Add(rule);
         void Choices()
         {
-            var periods=SchoolDay.Lessons(grade.SelectedIndex+1,7);var oldFirst=(first.SelectedItem as SchoolPeriod)?.Number;var oldLast=(lastPeriod.SelectedItem as SchoolPeriod)?.Number;
+            var periods=SchoolDay.Lessons(Grades() is{Length:>0} chosen?chosen:[1],7);var oldFirst=(first.SelectedItem as SchoolPeriod)?.Number;var oldLast=(lastPeriod.SelectedItem as SchoolPeriod)?.Number;
             first.ItemsSource=lastPeriod.ItemsSource=periods;
             first.SelectedItem=periods.FirstOrDefault(p=>p.Number==oldFirst)??periods.FirstOrDefault(p=>p.Start==start.ToString("HH:mm"))??periods[0];
             lastPeriod.SelectedItem=periods.FirstOrDefault(p=>p.Number==oldLast)??periods.FirstOrDefault(p=>p.End==end.ToString("HH:mm"))??first.SelectedItem;
         }
-        grade.SelectionChanged+=(_,_)=>{Choices();Summary();};Choices();
+        foreach(var check in gradeChecks){check.Checked+=(_,_)=>{Choices();Summary();};check.Unchecked+=(_,_)=>{Choices();Summary();};}Choices();
         if(period is{} chosenPeriod and >0&&((SchoolPeriod[])first.ItemsSource).FirstOrDefault(p=>p.Number==chosenPeriod) is{} slot)first.SelectedItem=lastPeriod.SelectedItem=slot;
         void Mode(bool clock)
         {
@@ -58,7 +63,7 @@ public sealed partial class OfficeWindow
         {
             var when=date.SelectedDate is{} selected?selected.ToString("M월 d일(ddd)",Korean):"날짜를 고르세요";
             var time=night?$"{from.SelectedItem}–{until.SelectedItem}":first.SelectedItem is SchoolPeriod x&&lastPeriod.SelectedItem is SchoolPeriod y?SchoolDay.PeriodText(Enumerable.Range(x.Number,Math.Max(1,y.Number-x.Number+1))):"";
-            summary.Text=string.Join(" · ",new[]{when,time,(room.SelectedItem as Choice)?.Name??""}.Where(s=>s.Length>0));
+            summary.Text=string.Join(" · ",new[]{when,night||Grades().Length==0?"":SchoolDay.GradeText(Grades()),time,(room.SelectedItem as Choice)?.Name??""}.Where(s=>s.Length>0));
         }
         byLesson.Click+=(_,_)=>Mode(false);byClock.Click+=(_,_)=>Mode(true);
         foreach(var box in new System.Windows.Controls.Primitives.Selector[]{room,first,lastPeriod,from,until})box.SelectionChanged+=(_,_)=>Summary();date.SelectedDateChanged+=(_,_)=>Summary();
@@ -71,8 +76,8 @@ public sealed partial class OfficeWindow
             if(date.SelectedDate is not{} selected||room.SelectedItem is not Choice chosen)throw new InvalidOperationException("날짜와 특별실을 고르세요.");
             string begin,finish;
             if(night){if(from.SelectedItem is not string f||until.SelectedItem is not string u||string.CompareOrdinal(f,u)>=0)throw new InvalidOperationException("끝 시각을 시작 시각보다 늦게 정하세요.");begin=f;finish=u;}
-            else{if(first.SelectedItem is not SchoolPeriod x||lastPeriod.SelectedItem is not SchoolPeriod y||x.Number>y.Number)throw new InvalidOperationException("마지막 교시를 시작 교시와 같거나 뒤로 고르세요.");begin=x.Start;finish=y.End;}
-            var packet=new OfficeBookingRequest(client,chosen.Id,title.Text,SchoolDay.Timestamp(selected,begin),SchoolDay.Timestamp(selected,finish),existing?.GetProperty("revision").GetInt32()??0,grade.SelectedIndex+1);
+            else{if(Grades().Length==0)throw new InvalidOperationException("학년을 하나 이상 고르세요.");if(first.SelectedItem is not SchoolPeriod x||lastPeriod.SelectedItem is not SchoolPeriod y||x.Number>y.Number)throw new InvalidOperationException("마지막 교시를 시작 교시와 같거나 뒤로 고르세요.");begin=x.Start;finish=y.End;}
+            var packet=new OfficeBookingRequest(client,chosen.Id,title.Text,SchoolDay.Timestamp(selected,begin),SchoolDay.Timestamp(selected,finish),existing?.GetProperty("revision").GetInt32()??0,(Grades() is{Length:>0} picked?picked:[1])[0],Grades() is{Length:>0} all?all:[1]);
             await api.Send<JsonElement>(HttpMethod.Post,"api/office/bookings"+(existing is{} old?"/"+old.GetProperty("id").GetString():""),packet);
             officeDate=selected.Date;bookingDay=true;await Load(true);
         },"PrimaryButton");
@@ -83,4 +88,7 @@ public sealed partial class OfficeWindow
         },"DangerButton");
         return Task.CompletedTask;
     }
+    // The grades a booking is for. One made by an earlier program has only "grade".
+    static int[] BookedGrades(JsonElement booking)=>SchoolDay.Grades(booking.TryGetProperty("grades",out var list)&&list.ValueKind==JsonValueKind.Array?list.EnumerateArray().Select(x=>x.GetInt32()).Where(x=>x is>=1 and<=3).ToArray():null,
+        booking.TryGetProperty("grade",out var one)&&one.ValueKind==JsonValueKind.Number&&one.GetInt32() is>=1 and<=3?one.GetInt32():1);
 }

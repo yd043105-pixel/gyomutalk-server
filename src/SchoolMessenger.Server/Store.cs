@@ -91,6 +91,8 @@ public sealed class Store : IDisposable
             -- Anonymous surveys keep who voted and what was answered apart: no shared key, no time, and no rowid whose order could pair them up.
             CREATE TABLE IF NOT EXISTS SurveyVoters(SurveyId TEXT NOT NULL REFERENCES Surveys(Id), UserId TEXT NOT NULL REFERENCES Users(Id), PRIMARY KEY(SurveyId,UserId)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS SurveyBallots(SurveyId TEXT NOT NULL REFERENCES Surveys(Id), Id TEXT NOT NULL, Answers TEXT NOT NULL, PRIMARY KEY(SurveyId,Id)) WITHOUT ROWID;
+            -- Pictures in a survey's notice: uploaded like a message's, then kept with the survey instead of a message.
+            CREATE TABLE IF NOT EXISTS SurveyFiles(SurveyId TEXT NOT NULL REFERENCES Surveys(Id), AttachmentId TEXT NOT NULL UNIQUE REFERENCES Attachments(Id), PRIMARY KEY(SurveyId,AttachmentId));
             """;
         command.ExecuteNonQuery();
         if(!Query("PRAGMA table_info(Users)",r=>r.GetString(1)).Contains("Position"))Execute("ALTER TABLE Users ADD COLUMN Position TEXT NOT NULL DEFAULT ''");
@@ -102,6 +104,8 @@ public sealed class Store : IDisposable
         if(!chatColumns.Contains("Hidden"))Execute("ALTER TABLE ChatMembers ADD COLUMN Hidden INTEGER NOT NULL DEFAULT 0");
         if(!Query("PRAGMA table_info(Todos)",r=>r.GetString(1)).Contains("DueTime"))Execute("ALTER TABLE Todos ADD COLUMN DueTime TEXT");
         if(!Query("PRAGMA table_info(Surveys)",r=>r.GetString(1)).Contains("Anonymous"))Execute("ALTER TABLE Surveys ADD COLUMN Anonymous INTEGER NOT NULL DEFAULT 0");
+        // The notice's look (bold, colours, pictures, tables), as a message keeps it. Description stays the plain words for earlier programs.
+        if(!Query("PRAGMA table_info(Surveys)",r=>r.GetString(1)).Contains("Format"))Execute("ALTER TABLE Surveys ADD COLUMN Format TEXT");
         // Suggestions are made on PCs now. What the server drew from message text before goes away; tasks people added stay.
         Execute("DELETE FROM Todos WHERE Status IN ('suggested','dismissed')");
         Execute("UPDATE Todos SET Evidence=Id WHERE Evidence<>Id");

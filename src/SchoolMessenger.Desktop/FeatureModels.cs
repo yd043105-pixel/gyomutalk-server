@@ -51,9 +51,9 @@ public record SurveyItem(string Id, string OwnerId, string Title, string OwnerNa
 {
     public string Label => Title;
     public bool Sent { get; init; }
-    public string Status => Sent ? $"{(Closed ? "종료" : "진행 중")} · 응답 {ResponseCount}/{TargetCount}명" : $"{OwnerName} · {(Closed ? "종료" : Answered ? "응답 완료" : "미응답")} · {ResponseCount}/{TargetCount}명";
+    public string Status => Sent ? $"{(Closed ? "종료" : "진행 중")} · 응답 {ResponseCount}/{TargetCount}명" : $"{OwnerName} · {(Closed ? "종료" : Answered ? "응답 완료" : "미응답")}";
 }
-public record SurveyDetail(string Id, string OwnerId, string Title, string Description, SurveyQuestion[] Questions, long Deadline, bool Closed, bool CanAnswer, string[]? Answers, bool Anonymous = false, bool Answered = false);
+public record SurveyDetail(string Id, string OwnerId, string Title, string Description, SurveyQuestion[] Questions, long Deadline, bool Closed, bool CanAnswer, string[]? Answers, bool Anonymous = false, bool Answered = false, SchoolMessenger.Contracts.MessageFormat? Format = null);
 public record SurveyResponse(string Id, string Name, string Department, string[] Answers, long UpdatedAt);
 public record SurveyResults(SurveyQuestion[] Questions, SurveyResponse[] Responses, bool Anonymous = false);
 public record RemoteOffer(string Id, string HostId, string HostName, string ViewerId, string ViewerName, string InitiatorName, bool Control, string State, long ExpiresAt, int ControlRevision = 0);

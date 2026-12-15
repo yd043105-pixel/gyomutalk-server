@@ -110,6 +110,17 @@ export async function officeChecks({Client,admin,password,address,data,check,sta
  await teacher.request('/api/office/bookings','POST',{...booking,clientId:id(),start:at('16:30'),end:at('18:00')},400);
  await teacher.request('/api/office/bookings','POST',{...booking,clientId:id(),start:at('22:00'),end:at('23:59')},400);
  await peer.request('/api/office/bookings/'+evening.id+'/cancel','POST',{revision:1});
+ // 여러 학년: one booking for 1·3학년. Their 4교시 runs 12:00–13:40, a span no single grade may take.
+ const hall=await admin.request('/api/office/rooms','POST',{name:'검증 강당',location:'가상 1층'});
+ const joint={clientId:id(),roomId:hall.id,title:'가상 합동 수업',start:at('12:00'),end:at('13:40'),grade:1,grades:[3,1]};
+ await teacher.request('/api/office/bookings','POST',{...joint,clientId:id(),grades:undefined},400);
+ await teacher.request('/api/office/bookings','POST',{...joint,clientId:id(),grades:[1,4]},400);
+ const together=await teacher.request('/api/office/bookings','POST',joint);assert.equal((await teacher.request('/api/office/bookings','POST',joint)).id,together.id);
+ const next=new Date(Date.parse(day)+86400000).toISOString().slice(0,10);
+ const shown=(await teacher.request('/api/office/bookings?from='+day+'&to='+next)).find(b=>b.id===together.id);
+ assert.deepEqual(shown.grades,[1,3]);assert.equal(shown.grade,1);
+ await teacher.request('/api/office/bookings/'+together.id+'/cancel','POST',{revision:1});
+ check('one booking can be for several grades: its lessons span every grade and the grades come back sorted');
  check('an evening booking is by the clock from 16:40 to 23:50 in 10-minute steps; overlaps and odd times are refused');
  async function rawBooking(client,packet){const response=await fetch(address+'/api/office/bookings',{method:'POST',headers:{Cookie:[...client.cookies].map(([k,v])=>k+'='+v).join('; '),'X-CSRF-TOKEN':client.csrf,'Content-Type':'application/json'},body:JSON.stringify(packet)});return {status:response.status,body:await response.json()};}
  const simultaneous=await Promise.all([rawBooking(teacher,{...booking,clientId:id(),start:at('14:50'),end:at('16:40')}),rawBooking(peer,{...booking,clientId:id(),start:at('15:50'),end:at('16:40')})]);assert.deepEqual(simultaneous.map(v=>v.status).sort(),[200,409]);

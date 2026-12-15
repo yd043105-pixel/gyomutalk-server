@@ -10,5 +10,6 @@ public record OfficePermissionRequest(string UserId, bool CalendarManager, bool 
 // Periods: the lessons an all-day event takes on each of its days, shown on every timetable. Null keeps what is saved (earlier programs send none).
 public record OfficeEventRequest(string ClientId, string Title, string Description, string Start, string End, bool AllDay, int Revision = 0, int[]? Periods = null);
 public record OfficeRoomRequest(string Name, string Location, bool Active = true, int Revision = 0);
-public record OfficeBookingRequest(string ClientId, string RoomId, string Title, string Start, string End, int Revision = 0,int Grade=1);
+// Grades: every grade a booking is for (1·2학년 합동). Grade is the first of them, for earlier servers; earlier programs send no Grades.
+public record OfficeBookingRequest(string ClientId, string RoomId, string Title, string Start, string End, int Revision = 0,int Grade=1,int[]? Grades=null);
 public record OfficeRevision(int Revision);

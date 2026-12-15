@@ -11,7 +11,7 @@ public static class OfficeFeatures
 {
     record Event(string Id,string OwnerId,string OwnerName,string Title,string Description,long Start,long End,bool AllDay,int Revision,bool Cancelled,int[] Periods);
     record Room(string Id,string Name,string Location,bool Active,int Revision);
-    record Booking(string Id,string OwnerId,string OwnerName,string ClientId,string RoomId,string RoomName,string Title,long Start,long End,int Revision,bool Cancelled,int Grade);
+    record Booking(string Id,string OwnerId,string OwnerName,string ClientId,string RoomId,string RoomName,string Title,long Start,long End,int Revision,bool Cancelled,int Grade,int[] Grades);
     static string User(HttpContext c)=>c.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
     static IResult Error(string text,int status=400)=>Results.Json(new{error=text},statusCode:status);
     public static void Initialize(Store store)
@@ -29,6 +29,8 @@ public static class OfficeFeatures
         CREATE INDEX IF NOT EXISTS IX_OfficeBookings_Overlap ON OfficeBookings(RoomId,Cancelled,Start,End);
         """);
         if(!store.Query("PRAGMA table_info(OfficeBookings)",r=>r.GetString(1)).Contains("Grade"))store.Execute("ALTER TABLE OfficeBookings ADD COLUMN Grade INTEGER NOT NULL DEFAULT 1");
+        // "1,2": every grade of a booking for several grades at once. Empty for one grade (Grade alone).
+        if(!store.Query("PRAGMA table_info(OfficeBookings)",r=>r.GetString(1)).Contains("Grades"))store.Execute("ALTER TABLE OfficeBookings ADD COLUMN Grades TEXT NOT NULL DEFAULT ''");
         // "3,4": the lessons an all-day event takes. Empty for an event without lessons.
         if(!store.Query("PRAGMA table_info(OfficeEvents)",r=>r.GetString(1)).Contains("Periods"))store.Execute("ALTER TABLE OfficeEvents ADD COLUMN Periods TEXT NOT NULL DEFAULT ''");
     }
@@ -54,9 +56,9 @@ public static class OfficeFeatures
         start=new DateTimeOffset(a.ToDateTime(TimeOnly.MinValue),TimeSpan.FromHours(9)).ToUnixTimeMilliseconds();end=new DateTimeOffset(b.ToDateTime(TimeOnly.MinValue),TimeSpan.FromHours(9)).ToUnixTimeMilliseconds();return true;
     }
     static Event ReadEvent(SqliteDataReader r)=>new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetInt64(5),r.GetInt64(6),r.GetBoolean(7),r.GetInt32(8),r.GetBoolean(9),r.GetString(10).Split(',',StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToArray());
-    static Booking ReadBooking(SqliteDataReader r)=>new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5),r.GetString(6),r.GetInt64(7),r.GetInt64(8),r.GetInt32(9),r.GetBoolean(10),r.GetInt32(11));
+    static Booking ReadBooking(SqliteDataReader r)=>new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5),r.GetString(6),r.GetInt64(7),r.GetInt64(8),r.GetInt32(9),r.GetBoolean(10),r.GetInt32(11),SchoolDay.Grades(r.GetString(12).Split(',',StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToArray(),r.GetInt32(11)));
     const string Events="SELECT e.Id,e.OwnerId,u.Name,e.Title,e.Description,e.Start,e.End,e.AllDay,e.Revision,e.Cancelled,e.Periods FROM OfficeEvents e JOIN Users u ON u.Id=e.OwnerId";
-    const string Bookings="SELECT b.Id,b.OwnerId,u.Name,b.ClientId,b.RoomId,r.Name,b.Title,b.Start,b.End,b.Revision,b.Cancelled,b.Grade FROM OfficeBookings b JOIN Users u ON u.Id=b.OwnerId JOIN OfficeRooms r ON r.Id=b.RoomId";
+    const string Bookings="SELECT b.Id,b.OwnerId,u.Name,b.ClientId,b.RoomId,r.Name,b.Title,b.Start,b.End,b.Revision,b.Cancelled,b.Grade,b.Grades FROM OfficeBookings b JOIN Users u ON u.Id=b.OwnerId JOIN OfficeRooms r ON r.Id=b.RoomId";
     public static void Map(RouteGroupBuilder api,RouteGroupBuilder admin,Store store)
     {
         api.MapGet("/office/setup",(HttpContext c)=>
@@ -126,13 +128,14 @@ public static class OfficeFeatures
     }
     static IResult SaveBooking(Store store,HttpContext c,OfficeBookingRequest request,string? id)
     {
-        if(!Guid.TryParseExact(request.ClientId,"N",out _)||!Guid.TryParseExact(request.RoomId,"N",out _)||string.IsNullOrWhiteSpace(request.Title)||request.Title.Length>200||!Time(request.Start,out var start)||!Time(request.End,out var end)||start<Maintenance.Now-300_000||!SchoolDay.RoomRange(request.Grade,start,end))return Error("특별실은 같은 날짜의 1~7교시, 또는 7교시가 끝난 16:40부터 23:50까지(10분 단위) 예약할 수 있습니다.");
+        if(!Guid.TryParseExact(request.ClientId,"N",out _)||!Guid.TryParseExact(request.RoomId,"N",out _)||string.IsNullOrWhiteSpace(request.Title)||request.Title.Length>200||!Time(request.Start,out var start)||!Time(request.End,out var end)||start<Maintenance.Now-300_000||request.Grades is{Length:>3}||!SchoolDay.RoomRange(SchoolDay.Grades(request.Grades,request.Grade),start,end))return Error("특별실은 같은 날짜의 1~7교시, 또는 7교시가 끝난 16:40부터 23:50까지(10분 단위) 예약할 수 있습니다.");
+        var grades=SchoolDay.Grades(request.Grades,request.Grade);var grade=grades[0];var gradeList=grades.Length>1?string.Join(",",grades):"";
         using var db=store.Open();using var tx=db.BeginTransaction(deferred:false);
         if(!Current(db,tx,c))return Error("계정 상태가 변경되었습니다. 다시 로그인하세요.",401);
         if(id is null)
         {
             using var previous=Store.Command(db,Bookings+" WHERE b.OwnerId=$user AND b.ClientId=$client",tx,("$user",User(c)),("$client",request.ClientId));
-            using(var reader=previous.ExecuteReader())if(reader.Read()){var value=ReadBooking(reader);return value.RoomId==request.RoomId&&value.Title==request.Title.Trim()&&value.Start==start&&value.End==end&&value.Grade==request.Grade&&!value.Cancelled?Results.Ok(new{id=value.Id,revision=value.Revision,duplicate=true}):Error("같은 예약 요청 번호를 재사용할 수 없습니다.",409);}
+            using(var reader=previous.ExecuteReader())if(reader.Read()){var value=ReadBooking(reader);return value.RoomId==request.RoomId&&value.Title==request.Title.Trim()&&value.Start==start&&value.End==end&&value.Grades.SequenceEqual(grades)&&!value.Cancelled?Results.Ok(new{id=value.Id,revision=value.Revision,duplicate=true}):Error("같은 예약 요청 번호를 재사용할 수 없습니다.",409);}
         }
         else
         {
@@ -141,8 +144,8 @@ public static class OfficeFeatures
         }
         using(var room=Store.Command(db,"SELECT 1 FROM OfficeRooms WHERE Id=$id AND Active=1",tx,("$id",request.RoomId)))if(room.ExecuteScalar() is null)return Error("예약할 수 없는 특별실입니다.",409);
         using(var overlap=Store.Command(db,"SELECT 1 FROM OfficeBookings WHERE RoomId=$room AND Cancelled=0 AND Start<$end AND End>$start AND ($id IS NULL OR Id!=$id) LIMIT 1",tx,("$room",request.RoomId),("$start",start),("$end",end),("$id",id)))if(overlap.ExecuteScalar() is not null)return Error("선택한 시간에 다른 예약이 있습니다.",409);
-        if(id is null){id=Guid.NewGuid().ToString("N");using var add=Store.Command(db,"INSERT INTO OfficeBookings(Id,OwnerId,ClientId,RoomId,Title,Start,End,Grade) VALUES($id,$user,$client,$room,$title,$start,$end,$grade)",tx,("$id",id),("$user",User(c)),("$client",request.ClientId),("$room",request.RoomId),("$title",request.Title.Trim()),("$start",start),("$end",end),("$grade",request.Grade));add.ExecuteNonQuery();}
-        else{using var update=Store.Command(db,"UPDATE OfficeBookings SET RoomId=$room,Title=$title,Start=$start,End=$end,Grade=$grade,Revision=Revision+1 WHERE Id=$id AND Revision=$version AND Cancelled=0",tx,("$room",request.RoomId),("$title",request.Title.Trim()),("$start",start),("$end",end),("$grade",request.Grade),("$id",id),("$version",request.Revision));if(update.ExecuteNonQuery()!=1)return Error("예약이 변경 또는 취소되었습니다. 다시 조회하세요.",409);}
+        if(id is null){id=Guid.NewGuid().ToString("N");using var add=Store.Command(db,"INSERT INTO OfficeBookings(Id,OwnerId,ClientId,RoomId,Title,Start,End,Grade,Grades) VALUES($id,$user,$client,$room,$title,$start,$end,$grade,$grades)",tx,("$id",id),("$user",User(c)),("$client",request.ClientId),("$room",request.RoomId),("$title",request.Title.Trim()),("$start",start),("$end",end),("$grade",grade),("$grades",gradeList));add.ExecuteNonQuery();}
+        else{using var update=Store.Command(db,"UPDATE OfficeBookings SET RoomId=$room,Title=$title,Start=$start,End=$end,Grade=$grade,Grades=$grades,Revision=Revision+1 WHERE Id=$id AND Revision=$version AND Cancelled=0",tx,("$room",request.RoomId),("$title",request.Title.Trim()),("$start",start),("$end",end),("$grade",grade),("$grades",gradeList),("$id",id),("$version",request.Revision));if(update.ExecuteNonQuery()!=1)return Error("예약이 변경 또는 취소되었습니다. 다시 조회하세요.",409);}
         StaffAccounts.Audit(db,tx,User(c),"booking.save",id);tx.Commit();return Results.Ok(new{id,revision=request.Revision+1});
     }
     static IResult Cancel(Store store,HttpContext c,string id,int revision,bool isEvent)

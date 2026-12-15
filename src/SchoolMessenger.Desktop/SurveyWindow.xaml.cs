@@ -2,6 +2,8 @@ using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using SchoolMessenger.Contracts;
 
 namespace SchoolMessenger.Desktop;
 
@@ -25,9 +27,37 @@ public partial class SurveyWindow : Window, IUnsaved
         DeadlineDate.SelectedDate = DateTime.Today.AddDays(7);
         SendAll.Visibility = main.Api!.Session!.User is { IsAdmin: true } or { CanBroadcast: true } ? Visibility.Visible : Visibility.Collapsed;
         AddQuestion(); if (targets is not null) { targetIds = targets; TargetLabel.Text = string.Join(", ", people.Where(p => targets.Contains(p.Id)).Select(p => p.Label)); ShowCreate(true); }
+        // The notice is written like a message: the same tools, and pictures or tables pasted in with Ctrl+V.
+        DescriptionTools.Attach(DescriptionBox, why => CreateFeedback.Text = why);
+        DescriptionBox.PicturePasted += AddPicture;
+        DescriptionBox.PreviewKeyDown += (_, e) =>
+        {
+            if (!ClipboardFiles.IsPaste(e)) return;
+            var paths = ClipboardFiles.Take(); if (paths.Length == 0) return;
+            e.Handled = true;
+            if (paths.Any(p => !MessagePictures.IsPicture(p))) { CreateFeedback.Text = "안내문에는 그림만 넣을 수 있습니다. 다른 파일은 메시지로 보내 주세요."; return; }
+            foreach (var path in paths) AddPicture(path);
+        };
         main.SurveyChanged += Changed; Closed += (_, _) => main.SurveyChanged -= Changed;
         Loaded += async (_, _) => await Run(() => Reload());
     }
+    const int MaxPictures = 10;
+    void AddPicture(string path)
+    {
+        if (DescriptionBox.PicturePaths.Length >= MaxPictures) { CreateFeedback.Text = $"안내문 그림은 {MaxPictures}개까지 넣을 수 있습니다."; return; }
+        if (main.Api is { } api && new FileInfo(path).Length > api.AttachmentLimit) { CreateFeedback.Text = $"그림 한 장은 {AttachmentLimits.Label(api.AttachmentLimit)}까지입니다."; return; }
+        DescriptionBox.InsertPicture(path);
+    }
+    // Pictures in the notice go up as attachments; the copy sent carries their ids where the files on this PC were.
+    async Task<(MessageFormat Format, string[] Ids)> UploadNotice(MessageFormat format)
+    {
+        var ids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try { foreach (var path in MessageFormatRules.Images(format).Distinct(StringComparer.OrdinalIgnoreCase)) ids[path] = (await main.Api!.Upload(path)).Id; }
+        catch { await Discard(ids.Values); throw; }
+        return (new MessageFormat(format.Runs.Select(r => r.Image is { } path ? r with { Image = ids[path] } : r).ToArray()), ids.Values.ToArray());
+    }
+    async Task Discard(IEnumerable<string> ids)
+    { foreach (var id in ids.ToArray()) try { await main.Api!.Send<JsonElement>(HttpMethod.Delete, $"api/attachments/{id}"); } catch { /* An unsent upload is removed by the server within a day. */ } }
     async Task Run(Func<Task> action) { try { await action(); } catch (Exception error) { Feedback.Text = error.Message; } }
     async void Changed(string id) => await Run(async () => { await Reload(); if (current?.Id == id && OwnSurvey) await RenderResults(); });
     bool OwnSurvey => current?.OwnerId == Me;
@@ -68,7 +98,7 @@ public partial class SurveyWindow : Window, IUnsaved
         desiredSurveyId = id;
         var version = ++detailVersion;
         var detail = await main.Api!.Get<SurveyDetail>($"api/surveys/{id}"); if (version != detailVersion) return;
-        current = detail; Heading.Text = current.Title; Description.Text = current.Description; Description.Visibility = current.Description.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        current = detail; Heading.Text = current.Title; Description.SetFormattedText(current.Description, current.Format, image => () => MessagePictures.Load(main, image)); Description.Visibility = current.Description.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         Tabs.SelectedIndex = box == "sent" ? 1 : 0;
         AnswerTag.Visibility = ResultTag.Visibility = ResultNote.Visibility = current.Anonymous ? Visibility.Visible : Visibility.Collapsed;
         NoticeText.Text = current.Anonymous ? "익명 설문입니다. 누가 어떤 답을 했는지 게시자도, 서버 관리자도 알 수 없습니다. 제출한 답은 고칠 수 없습니다." : "기명 설문입니다. 작성자는 응답자와 답변을 확인할 수 있습니다.";
@@ -87,8 +117,23 @@ public partial class SurveyWindow : Window, IUnsaved
             else field = new TextBox { Text = value, MaxLength = 2000, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 70 };
             field.IsEnabled = current.CanAnswer && !current.Closed; answers.Add(field); AnswerPanel.Children.Add(field);
         }
+        RemindButton.Visibility = OwnSurvey && !current.Closed ? Visibility.Visible : Visibility.Collapsed;
         if (OwnSurvey) await RenderResults(); else ResultsPanel.Children.Clear();
     }
+    // The owner reminds only those who have not answered yet, with a short message that opens the survey.
+    async void RemindPending(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        if (current is not { } survey || !OwnSurvey || busy) return;
+        var pending = await main.Api!.Get<string[]>($"api/surveys/{survey.Id}/pending");
+        if (pending.Length == 0) { Feedback.Text = "모두 응답했습니다."; return; }
+        if (Notice.Show(this, $"아직 응답하지 않은 {pending.Length}명에게 알림 메시지를 다시 보낼까요?", "다시 알리기", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+        var deadline = DateTimeOffset.FromUnixTimeMilliseconds(survey.Deadline).ToLocalTime();
+        var body = $"아직 응답하지 않은 설문입니다.\n마감: {deadline:yyyy.MM.dd HH:mm}\n왼쪽 메뉴의 ‘설문’에서 응답해 주세요.";
+        busy = true; RemindButton.IsEnabled = false;
+        try { await main.Api!.Send<JsonElement>(HttpMethod.Post, "api/messages", new { clientId = Guid.NewGuid().ToString(), title = Announcement(survey.Title), body, recipientIds = pending, attachmentIds = Array.Empty<string>(), all = false }); }
+        finally { busy = false; RemindButton.IsEnabled = true; }
+        Feedback.Text = $"응답하지 않은 {pending.Length}명에게 알림 메시지를 보냈습니다.";
+    });
     void NewSurvey(object sender, RoutedEventArgs e) => ShowCreate(true);
     // Opened from a message: that survey is the one shown once the list loads.
     internal void Select(string id, bool sent) { box = sent ? "sent" : "received"; UpdateTabs(); desiredSurveyId = id; }
@@ -159,32 +204,44 @@ public partial class SurveyWindow : Window, IUnsaved
         if (SendAll.IsChecked == true && Notice.Show(this, "전체 교직원에게 설문을 보내시겠습니까?", "전체 발송", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         var qs = questions.Select(q => new SurveyQuestion(q.Text.Text.Trim(), q.Kind.SelectedIndex == 0 ? "choice" : "text", q.Required.IsChecked == true,
             q.Kind.SelectedIndex == 0 ? q.Options() : [])).ToArray();
+        var notice = DescriptionBox.Formatting; var words = DescriptionBox.Text;
+        if (words.Length > 20_000 || !MessageFormatRules.Valid(notice, words) || JsonSerializer.SerializeToUtf8Bytes(notice).Length > 80_000) { CreateFeedback.Text = "안내문이 너무 깁니다. 큰 표는 엑셀이나 한글 파일로 메시지에 첨부해 주세요."; return; }
+        if (MessageFormatRules.Images(notice).Length > MaxPictures) { CreateFeedback.Text = $"안내문 그림은 {MaxPictures}개까지 넣을 수 있습니다."; return; }
         busy = true; CreateButton.IsEnabled = false;
+        string[] uploaded = [];
         try
         {
-            var result = await main.Api!.Send<JsonElement>(HttpMethod.Post, "api/surveys", new { title = TitleBox.Text, description = DescriptionBox.Text, deadline = new DateTimeOffset(date.Date + time).ToUnixTimeMilliseconds(), questions = qs, targetIds, all = SendAll.IsChecked == true, anonymous = AnonymousBox.IsChecked == true });
+            var (format, ids) = await UploadNotice(notice); uploaded = ids;
+            var result = await main.Api!.Send<JsonElement>(HttpMethod.Post, "api/surveys", new { title = TitleBox.Text, description = words, deadline = new DateTimeOffset(date.Date + time).ToUnixTimeMilliseconds(), questions = qs, targetIds, all = SendAll.IsChecked == true, anonymous = AnonymousBox.IsChecked == true, format });
+            uploaded = [];
             var id = result.GetProperty("id").GetString()!;
             // The survey is out; the message telling the same people about it follows, and a failed message keeps the survey.
-            var failed = NotifyByMessage.IsChecked == true ? await Announce(TitleBox.Text, DescriptionBox.Text, new DateTimeOffset(date.Date + time), SendAll.IsChecked == true) : null;
+            var failed = NotifyByMessage.IsChecked == true ? await Announce(TitleBox.Text, words, notice, new DateTimeOffset(date.Date + time), SendAll.IsChecked == true) : null;
             box = "sent"; UpdateTabs(); ShowCreate(false); await Reload(id);
             Feedback.Text = failed is not null ? "설문은 보냈지만 알림 메시지는 보내지 못했습니다. " + failed : NotifyByMessage.IsChecked == true ? "설문과 알림 메시지를 보냈습니다." : "설문을 보냈습니다.";
             TitleBox.Clear(); DescriptionBox.Clear(); AnonymousBox.IsChecked = false; questions.Clear(); QuestionsPanel.Children.Clear(); AddQuestion();
         }
-        catch (Exception error) { CreateFeedback.Text = error.Message; }
+        catch (Exception error) { CreateFeedback.Text = error.Message; await Discard(uploaded); }
         finally { busy = false; CreateButton.IsEnabled = true; }
     }
     // A message to the survey's people with its title, notes and deadline, sent through the ordinary message box, so it
     // reaches them on any server version. Returns why it failed, or null.
-    async Task<string?> Announce(string title, string description, DateTimeOffset deadline, bool all)
+    // The notice keeps its look in the message; its pictures go up once more as the message's own attachments.
+    async Task<string?> Announce(string title, string description, MessageFormat notice, DateTimeOffset deadline, bool all)
     {
+        string[] ids = [];
         try
         {
             var subject = Announcement(title);
-            var body = (description.Trim().Length > 0 ? description.Trim() + "\n\n" : "") + $"마감: {deadline:yyyy.MM.dd HH:mm}\n왼쪽 메뉴의 ‘설문’에서 응답해 주세요.";
-            await main.Api!.Send<JsonElement>(HttpMethod.Post, "api/messages", new { clientId = Guid.NewGuid().ToString(), title = subject, body, recipientIds = all ? [] : targetIds, attachmentIds = Array.Empty<string>(), all });
+            var tail = $"마감: {deadline:yyyy.MM.dd HH:mm}\n왼쪽 메뉴의 ‘설문’에서 응답해 주세요.";
+            var written = description.Trim().Length > 0;
+            (var format, ids) = written ? await UploadNotice(notice) : (new MessageFormat([]), []);
+            var runs = format.Runs.Append(new MessageRun((written ? "\n\n" : "") + tail)).Where(r => r.Text.Length > 0).ToArray();
+            var body = string.Concat(runs.Select(r => r.Text));
+            await main.Api!.Send<JsonElement>(HttpMethod.Post, "api/messages", new { clientId = Guid.NewGuid().ToString(), title = subject, body, recipientIds = all ? [] : targetIds, attachmentIds = ids, all, format = new MessageFormat(runs) });
             return null;
         }
-        catch (Exception error) { return error.Message; }
+        catch (Exception error) { await Discard(ids); return error.Message; }
     }
     async void SaveAnswer(object sender, RoutedEventArgs e) => await Run(() => SubmitAnswers());
     public async Task SubmitAnswers(string[]? supplied = null)

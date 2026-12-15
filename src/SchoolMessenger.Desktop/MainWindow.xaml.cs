@@ -764,6 +764,9 @@ public partial class MainWindow : Window
             long At(string time)=>DateTimeOffset.Parse("2026-12-01T"+time+":00+09:00").ToUnixTimeMilliseconds();
             if(SchoolMessenger.Contracts.SchoolDay.BookingText(1,At("09:00"),At("11:50"))!="1~3교시"||SchoolMessenger.Contracts.SchoolDay.BookingText(3,At("12:50"),At("13:40"))!="4교시"
                 ||SchoolMessenger.Contracts.SchoolDay.BookingText(1,At("18:00"),At("20:00"))!="18:00–20:00")throw new InvalidOperationException("특별실 예약 교시 표시 오류");
+            // 1·3학년 together: 4교시 runs from 1학년's start to 3학년's end, and only the joint booking may take that span.
+            if(SchoolMessenger.Contracts.SchoolDay.BookingText([1,3],At("12:00"),At("13:40"))!="4교시"||!SchoolMessenger.Contracts.SchoolDay.RoomRange([1,3],At("12:00"),At("13:40"))
+                ||SchoolMessenger.Contracts.SchoolDay.RoomRange([1],At("12:00"),At("13:40"))||SchoolMessenger.Contracts.SchoolDay.GradeText([1,2])!="1·2학년")throw new InvalidOperationException("여러 학년 특별실 예약 오류");
             // A copy of the roster setting from before 작게 became the default reads small; a choice made since stays.
             if (JsonSerializer.Deserialize<Preferences>("{\"ServerAddress\":\"\",\"Username\":\"\",\"Quiet\":false,\"Favorites\":[],\"CompactRoster\":false}")!.Layout != 0) throw new InvalidOperationException("이전 설정 파일 읽기 오류");
             // A first start comes with 자동 실행 and 자동 로그인 ticked.

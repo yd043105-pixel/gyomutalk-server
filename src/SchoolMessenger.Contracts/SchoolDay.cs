@@ -19,6 +19,16 @@ public static class SchoolDay
         return result.ToArray();
     }
     public static SchoolPeriod[] Lessons(int grade,int last=10)=>Schedule(grade).Where(p=>p.Lesson&&p.Number<=last).ToArray();
+    // Several grades in one booking: a lesson runs from the earliest grade's start to the latest grade's end
+    // (1·3학년 4교시 = 12:00–13:40, because 3학년 eats lunch first).
+    public static SchoolPeriod[] Lessons(int[] grades,int last=10)
+    {
+        var each=Grades(grades,1).Select(g=>Lessons(g,last)).ToArray();
+        return each[0].Select(p=>{var same=each.Select(l=>l.First(x=>x.Number==p.Number)).ToArray();return p with{Start=same.Select(x=>x.Start).Order(StringComparer.Ordinal).First(),End=same.Select(x=>x.End).Order(StringComparer.Ordinal).Last()};}).ToArray();
+    }
+    // The grades of a booking, sorted; one saved by an earlier program has only Grade.
+    public static int[] Grades(int[]? grades,int grade)=>(grades is{Length:>0}?grades:[grade]).Distinct().Order().ToArray();
+    public static string GradeText(int[] grades)=>string.Join("·",grades)+"학년";
     public static string PeriodText(IEnumerable<int> periods)
     {
         var sorted=periods.Distinct().Order().ToArray();if(sorted.Length==0)return "";var parts=new List<string>();
@@ -26,21 +36,23 @@ public static class SchoolDay
         return string.Join("·",parts)+"교시";
     }
     // How a room booking reads: the lessons it covers ("2~4교시"), or the clock for the evening.
-    public static string BookingText(int grade,long start,long end)
+    public static string BookingText(int grade,long start,long end)=>BookingText([grade],start,end);
+    public static string BookingText(int[] grades,long start,long end)
     {
         var a=DateTimeOffset.FromUnixTimeMilliseconds(start).ToOffset(KoreaOffset).ToString("HH:mm");var b=DateTimeOffset.FromUnixTimeMilliseconds(end).ToOffset(KoreaOffset).ToString("HH:mm");
-        if(IsNight(start)||grade is <1 or >3)return a+"–"+b;
-        var lessons=Lessons(grade,7).Where(p=>string.CompareOrdinal(a,p.End)<0&&string.CompareOrdinal(b,p.Start)>0).Select(p=>p.Number).ToArray();
+        if(IsNight(start)||grades.Length==0||grades.Any(g=>g is <1 or >3))return a+"–"+b;
+        var lessons=Lessons(grades,7).Where(p=>string.CompareOrdinal(a,p.End)<0&&string.CompareOrdinal(b,p.Start)>0).Select(p=>p.Number).ToArray();
         return lessons.Length>0?PeriodText(lessons):a+"–"+b;
     }
     public static string Label(int grade,int period)=>grade is >=1 and <=3?Lessons(grade).FirstOrDefault(p=>p.Number==period)?.Label??$"{period}교시 · 시각 미등록":$"{period}교시 · 학년 확인 필요";
     public static string Timestamp(DateTime date,string time)=>new DateTimeOffset(DateTime.SpecifyKind(date.Date,DateTimeKind.Unspecified).Add(TimeSpan.ParseExact(time,@"hh\:mm",CultureInfo.InvariantCulture)),KoreaOffset).ToString("yyyy-MM-dd'T'HH:mm:sszzz");
-    public static bool RoomRange(int grade,long start,long end)
+    public static bool RoomRange(int grade,long start,long end)=>RoomRange([grade],start,end);
+    public static bool RoomRange(int[] grades,long start,long end)
     {
-        if(grade is <1 or >3)return false;
+        if(grades.Length is <1 or >3||grades.Any(g=>g is <1 or >3))return false;
         var a=DateTimeOffset.FromUnixTimeMilliseconds(start).ToOffset(KoreaOffset);var b=DateTimeOffset.FromUnixTimeMilliseconds(end).ToOffset(KoreaOffset);
         if(a.Date!=b.Date||a.Second!=0||b.Second!=0||a.Millisecond!=0||b.Millisecond!=0)return false;
-        var periods=Lessons(grade,7);return start<end&&(periods.Any(p=>p.Start==a.ToString("HH:mm"))&&periods.Any(p=>p.End==b.ToString("HH:mm"))||Night(a,b));
+        var periods=Lessons(grades,7);return start<end&&(periods.Any(p=>p.Start==a.ToString("HH:mm"))&&periods.Any(p=>p.End==b.ToString("HH:mm"))||Night(a,b));
     }
     // After the last lesson (7교시 ends 16:40 in every grade) a room is booked by the clock, in 10-minute steps until 23:50.
     public const string NightFrom="16:40",NightUntil="23:50";

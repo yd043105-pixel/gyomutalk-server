@@ -422,7 +422,7 @@ api.MapPost("/attachments", async Task<IResult> (HttpContext c) =>
     try
     {
         var owner = UserId(c);
-        var staged = store.Query("SELECT COALESCE(SUM(Size),0) FROM Attachments a WHERE OwnerId=$id AND MessageId IS NULL AND DeletedAt IS NULL AND NOT EXISTS(SELECT 1 FROM SubmissionFiles sf WHERE sf.AttachmentId=a.Id)",
+        var staged = store.Query("SELECT COALESCE(SUM(Size),0) FROM Attachments a WHERE OwnerId=$id AND MessageId IS NULL AND NOT EXISTS(SELECT 1 FROM SurveyFiles WHERE AttachmentId=a.Id) AND DeletedAt IS NULL AND NOT EXISTS(SELECT 1 FROM SubmissionFiles sf WHERE sf.AttachmentId=a.Id)",
             r => r.GetInt64(0), ("$id", owner))[0];
         var stagedLimit=maximum+AttachmentLimits.DiskReserve;
         if (staged + size > stagedLimit) return Error("미전송 첨부가 너무 많습니다. 첨부를 정리하거나 메시지를 보내세요.", 413);
@@ -453,7 +453,7 @@ api.MapPost("/attachments", async Task<IResult> (HttpContext c) =>
             using var uploadInsert=Store.Command(uploadDb,"""
                 INSERT INTO Attachments(Id,OwnerId,Name,Size,UploadedAt,ExpiresAt)
                 SELECT $id,$owner,$name,$size,$now,$expires WHERE
-                (SELECT COALESCE(SUM(Size),0) FROM Attachments a WHERE OwnerId=$owner AND MessageId IS NULL AND DeletedAt IS NULL AND NOT EXISTS(SELECT 1 FROM SubmissionFiles sf WHERE sf.AttachmentId=a.Id))+$size <= $limit
+                (SELECT COALESCE(SUM(Size),0) FROM Attachments a WHERE OwnerId=$owner AND MessageId IS NULL AND NOT EXISTS(SELECT 1 FROM SurveyFiles WHERE AttachmentId=a.Id) AND DeletedAt IS NULL AND NOT EXISTS(SELECT 1 FROM SubmissionFiles sf WHERE sf.AttachmentId=a.Id))+$size <= $limit
                 """, uploadTx,("$id", id), ("$owner", owner), ("$name", name), ("$size", size), ("$limit",stagedLimit),("$now", Maintenance.Now),("$expires",Maintenance.Now+(app.Environment.IsDevelopment()?Math.Max(1,builder.Configuration.GetValue("School:RetentionSeconds",2_592_000)):2_592_000)*1000L));
             if (uploadInsert.ExecuteNonQuery() == 0) return Error("미전송 첨부가 너무 많습니다.", 413);
             StoredFiles.State(uploadDb,"office",id,"ready",hash,uploadTx);uploadTx.Commit();kept=true;
@@ -472,14 +472,14 @@ api.MapPost("/attachments/staged/check",(string[] ids,HttpContext c)=>
     if(ids.Length>10||ids.Any(id=>!Guid.TryParseExact(id,"N",out _)))return Error("첨부 목록을 확인하세요.");
     var now=Maintenance.Now;
     return Results.Ok(ids.Distinct().Where(id=>File.Exists(Path.Combine(store.Files,id))&&store.Query("""
-        SELECT 1 FROM Attachments a WHERE Id=$id AND OwnerId=$owner AND MessageId IS NULL AND DeletedAt IS NULL
+        SELECT 1 FROM Attachments a WHERE Id=$id AND OwnerId=$owner AND MessageId IS NULL AND NOT EXISTS(SELECT 1 FROM SurveyFiles WHERE AttachmentId=a.Id) AND DeletedAt IS NULL
         AND ExpiresAt>$now AND UploadedAt>$cutoff AND NOT EXISTS(SELECT 1 FROM SubmissionFiles WHERE AttachmentId=a.Id)
         AND NOT EXISTS(SELECT 1 FROM ScheduledAttachments WHERE AttachmentId=a.Id)
         """,r=>r.GetInt32(0),("$id",id),("$owner",UserId(c)),("$now",now),("$cutoff",now-86_400_000)).Count>0).ToArray());
 });
 api.MapDelete("/attachments/{id}", (string id, HttpContext c) =>
 {
-    var changed = store.Execute("UPDATE Attachments SET DeletedAt=$now WHERE Id=$id AND OwnerId=$owner AND MessageId IS NULL AND DeletedAt IS NULL AND NOT EXISTS(SELECT 1 FROM SubmissionFiles sf WHERE sf.AttachmentId=Attachments.Id) AND NOT EXISTS(SELECT 1 FROM ScheduledAttachments WHERE AttachmentId=Attachments.Id)",
+    var changed = store.Execute("UPDATE Attachments SET DeletedAt=$now WHERE Id=$id AND OwnerId=$owner AND MessageId IS NULL AND NOT EXISTS(SELECT 1 FROM SurveyFiles WHERE AttachmentId=Attachments.Id) AND DeletedAt IS NULL AND NOT EXISTS(SELECT 1 FROM SubmissionFiles sf WHERE sf.AttachmentId=Attachments.Id) AND NOT EXISTS(SELECT 1 FROM ScheduledAttachments WHERE AttachmentId=Attachments.Id)",
         ("$now", Maintenance.Now), ("$id", id), ("$owner", UserId(c)));
     if (changed == 0) return Results.NotFound();
     File.Delete(Path.Combine(store.Files, id));
@@ -563,7 +563,7 @@ IResult SendStoredMessageOnce(SendMessage request, HttpContext c, IHubContext<Me
         long total = 0;
         foreach (var fileId in request.AttachmentIds.Distinct())
         {
-            using var command = Store.Command(connection, "SELECT Size FROM Attachments a WHERE Id=$id AND OwnerId=$owner AND MessageId IS NULL AND DeletedAt IS NULL AND ExpiresAt>$now AND (UploadedAt>$cutoff OR $scheduled=1 AND EXISTS(SELECT 1 FROM ScheduledAttachments sa JOIN ScheduledMessages sm ON sm.Id=sa.ScheduleId WHERE sa.AttachmentId=a.Id AND sm.SenderId=$owner AND sm.ClientId=$client AND sm.State='pending')) AND NOT EXISTS(SELECT 1 FROM SubmissionFiles sf WHERE sf.AttachmentId=a.Id) AND NOT EXISTS(SELECT 1 FROM ScheduledAttachments sa JOIN ScheduledMessages sm ON sm.Id=sa.ScheduleId WHERE sa.AttachmentId=a.Id AND ($scheduled=0 OR sm.SenderId!=$owner OR sm.ClientId!=$client))", transaction,
+            using var command = Store.Command(connection, "SELECT Size FROM Attachments a WHERE Id=$id AND OwnerId=$owner AND MessageId IS NULL AND NOT EXISTS(SELECT 1 FROM SurveyFiles WHERE AttachmentId=a.Id) AND DeletedAt IS NULL AND ExpiresAt>$now AND (UploadedAt>$cutoff OR $scheduled=1 AND EXISTS(SELECT 1 FROM ScheduledAttachments sa JOIN ScheduledMessages sm ON sm.Id=sa.ScheduleId WHERE sa.AttachmentId=a.Id AND sm.SenderId=$owner AND sm.ClientId=$client AND sm.State='pending')) AND NOT EXISTS(SELECT 1 FROM SubmissionFiles sf WHERE sf.AttachmentId=a.Id) AND NOT EXISTS(SELECT 1 FROM ScheduledAttachments sa JOIN ScheduledMessages sm ON sm.Id=sa.ScheduleId WHERE sa.AttachmentId=a.Id AND ($scheduled=0 OR sm.SenderId!=$owner OR sm.ClientId!=$client))", transaction,
                 ("$id", fileId), ("$owner", sender.Id), ("$cutoff", Maintenance.Now - 86_400_000),("$now",Maintenance.Now),("$scheduled",scheduledDelivery),("$client",request.ClientId));
             var size = command.ExecuteScalar();
             if (size is null || !Guid.TryParseExact(fileId, "N", out _) || !File.Exists(Path.Combine(store.Files, fileId))) return Error("사용할 수 없는 첨부파일입니다.");
@@ -687,7 +687,8 @@ api.MapGet("/attachments/{id}/download", (string id, HttpContext c) =>
         SELECT a.Name,a.ExpiresAt,a.DeletedAt FROM Attachments a
         WHERE a.Id=$id AND (
           EXISTS(SELECT 1 FROM Messages m WHERE m.Id=a.MessageId AND NOT EXISTS(SELECT 1 FROM MessageRecalls WHERE MessageId=m.Id) AND (m.SenderId=$user OR EXISTS(SELECT 1 FROM Recipients WHERE MessageId=m.Id AND UserId=$user))) OR
-          EXISTS(SELECT 1 FROM SubmissionFiles sf JOIN Submissions s ON s.Id=sf.SubmissionId JOIN Messages m ON m.Id=s.RequestId WHERE sf.AttachmentId=a.Id AND NOT EXISTS(SELECT 1 FROM SubmissionWithdrawals w WHERE w.SubmissionId=s.Id) AND (s.UserId=$user OR m.SenderId=$user)))
+          EXISTS(SELECT 1 FROM SubmissionFiles sf JOIN Submissions s ON s.Id=sf.SubmissionId JOIN Messages m ON m.Id=s.RequestId WHERE sf.AttachmentId=a.Id AND NOT EXISTS(SELECT 1 FROM SubmissionWithdrawals w WHERE w.SubmissionId=s.Id) AND (s.UserId=$user OR m.SenderId=$user)) OR
+          EXISTS(SELECT 1 FROM SurveyFiles vf JOIN Surveys v ON v.Id=vf.SurveyId WHERE vf.AttachmentId=a.Id AND (v.OwnerId=$user OR EXISTS(SELECT 1 FROM SurveyTargets WHERE SurveyId=v.Id AND UserId=$user))))
         """, r => new { name = r.GetString(0), expires = r.GetInt64(1), deleted = !r.IsDBNull(2) }, ("$id", id), ("$user", UserId(c)));
     if (rows.Count == 0) return Results.NotFound();
     if (rows[0].expires <= Maintenance.Now || rows[0].deleted) return Error("첨부파일 보관 기간이 만료되었습니다.", 410);

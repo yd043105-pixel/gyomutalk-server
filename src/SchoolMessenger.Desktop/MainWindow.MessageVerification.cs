@@ -38,7 +38,7 @@ public partial class MainWindow
         box.CaretPosition = table.RowGroups[0].Rows[1].Cells[0].ContentStart; var menu = box.Menu();
         check(new[] { "위에 줄 추가", "표 삭제" }.All(h => menu.Items.OfType<MenuItem>().Any(i => Equals(i.Header, h))), "표 안 오른쪽 클릭 메뉴가 없음: " + string.Join(", ", menu.Items.OfType<MenuItem>().Select(i => i.Header)));
         menu.PlacementTarget = box; menu.IsOpen = true; await Task.Delay(400); SaveElement(menu, Path.Combine(directory, "table-menu-preview.png")); menu.IsOpen = false;
-        var picker = MessageTables.Picker(compose.TableButton, (_, _) => { }); picker.IsOpen = true; await Task.Delay(400); SaveElement((FrameworkElement)picker.Child, Path.Combine(directory, "table-picker-preview.png")); picker.IsOpen = false;
+        var picker = MessageTables.Picker(compose.FormattingToolbar.TableButton, (_, _) => { }); picker.IsOpen = true; await Task.Delay(400); SaveElement((FrameworkElement)picker.Child, Path.Combine(directory, "table-picker-preview.png")); picker.IsOpen = false;
         // Speed: tables from a usual size to the largest a message takes are pasted, typed after and opened as received.
         var speeds = new List<string>(); var slow = "";
         foreach (var (height, across) in new[] { (8, 4), (30, 6), (50, 10) })

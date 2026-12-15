@@ -47,7 +47,7 @@ public sealed class ScheduledMessages(Store store,IHostEnvironment environment,I
             long total=0;
             foreach(var file in request.AttachmentIds!.Distinct())
             {
-                using var c=Store.Command(db,"SELECT Size FROM Attachments WHERE Id=$id AND OwnerId=$owner AND MessageId IS NULL AND DeletedAt IS NULL AND UploadedAt>$cutoff AND ExpiresAt>$at AND NOT EXISTS(SELECT 1 FROM SubmissionFiles WHERE AttachmentId=$id) AND NOT EXISTS(SELECT 1 FROM ScheduledAttachments WHERE AttachmentId=$id)",tx,("$id",file),("$owner",sender.Id),("$cutoff",now-86_400_000),("$at",at));
+                using var c=Store.Command(db,"SELECT Size FROM Attachments WHERE Id=$id AND OwnerId=$owner AND MessageId IS NULL AND NOT EXISTS(SELECT 1 FROM SurveyFiles WHERE AttachmentId=$id) AND DeletedAt IS NULL AND UploadedAt>$cutoff AND ExpiresAt>$at AND NOT EXISTS(SELECT 1 FROM SubmissionFiles WHERE AttachmentId=$id) AND NOT EXISTS(SELECT 1 FROM ScheduledAttachments WHERE AttachmentId=$id)",tx,("$id",file),("$owner",sender.Id),("$cutoff",now-86_400_000),("$at",at));
                 var size=c.ExecuteScalar();if(size is null||!Guid.TryParseExact(file,"N",out _)||!File.Exists(Path.Combine(store.Files,file)))return Error("첨부파일의 상태·소유자·예약 시각 이전 만료 여부를 확인하세요.");total+=Convert.ToInt64(size);
             }
             var maximum=attachmentPolicy.Limit;

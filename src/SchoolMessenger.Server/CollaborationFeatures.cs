@@ -10,7 +10,8 @@ public record ChatCreate(string? Name, string[]? MemberIds);
 public record ChatRead(long Sequence);
 public record ChatRename(string? Name);
 public record SurveyQuestion(string? Text, string? Kind, bool Required, string[]? Options);
-public record SurveyCreate(string? Title, string? Description, long Deadline, SurveyQuestion[]? Questions, string[]? TargetIds, bool All, bool Anonymous = false);
+// Format: the notice's look, as a message body has it; its pictures are attachments uploaded first. Earlier programs send none.
+public record SurveyCreate(string? Title, string? Description, long Deadline, SurveyQuestion[]? Questions, string[]? TargetIds, bool All, bool Anonymous = false, SchoolMessenger.Contracts.MessageFormat? Format = null);
 public record SurveyAnswer(string[]? Answers);
 public record SurveyBallotsStored(string[]? Ids);
 
@@ -99,13 +100,17 @@ public static class CollaborationFeatures
         });
         api.MapPost("/surveys", async Task<IResult> (SurveyCreate request, HttpContext c, IHubContext<MessageHub> hub) =>
         {
-            if (string.IsNullOrWhiteSpace(request.Title) || request.Title.Length > 200 || (request.Description?.Length ?? 0) > 5000 || request.Deadline <= Maintenance.Now || request.Deadline > Maintenance.Now + 366L * 86400000 ||
+            if (string.IsNullOrWhiteSpace(request.Title) || request.Title.Length > 200 || (request.Description?.Length ?? 0) > 20_000 || request.Deadline <= Maintenance.Now || request.Deadline > Maintenance.Now + 366L * 86400000 ||
                 request.Questions is not { Length: >= 1 and <= 20 } || request.TargetIds is null || request.TargetIds.Length > 1000) return Error("제목·문항·대상·마감일을 확인하세요. 문항은 최대 20개, 마감은 1년 이내입니다.");
             foreach (var question in request.Questions)
                 if (question is null || string.IsNullOrWhiteSpace(question.Text) || question.Text.Length > 500 || question.Kind is not ("choice" or "text") ||
                     (question.Kind == "text" && question.Options is { Length: > 0 }) ||
                     (question.Kind == "choice" && (question.Options is not { Length: >= 2 and <= 20 } || question.Options.Any(o => string.IsNullOrWhiteSpace(o) || o.Length > 200) || question.Options.Distinct().Count() != question.Options.Length)))
                     return Error("객관식은 중복 없는 선택지 2~20개가 필요합니다.");
+            var pictures = SchoolMessenger.Contracts.MessageFormatRules.Images(request.Format).Distinct().ToArray();
+            if (request.Format is not null && (!SchoolMessenger.Contracts.MessageFormatRules.Valid(request.Format, request.Description ?? "") || JsonSerializer.SerializeToUtf8Bytes(request.Format, Json).Length > 80_000))
+                return Error("안내문의 서식이 너무 많거나 올바르지 않습니다. 큰 표는 파일로 나누어 보내 주세요.");
+            if (pictures.Length > 10 || pictures.Any(p => !Guid.TryParseExact(p, "N", out _))) return Error("안내문 그림은 10개까지 넣을 수 있습니다.");
             var owner = store.GetUser(UserId(c))!;
             var active = store.Users().Where(u => u.Active).Select(u => u.Id).ToArray();
             var targets = (request.All ? active : request.TargetIds.Distinct().ToArray());
@@ -115,9 +120,22 @@ public static class CollaborationFeatures
             using (var connection = store.Open())
             using (var transaction = connection.BeginTransaction())
             {
-                using var insert = Store.Command(connection, "INSERT INTO Surveys(Id,OwnerId,Title,Description,Questions,Deadline,CreatedAt,Anonymous) VALUES($id,$owner,$title,$description,$questions,$deadline,$now,$anonymous)", transaction,
-                    ("$anonymous", request.Anonymous), ("$id", id), ("$owner", owner.Id), ("$title", request.Title.Trim()), ("$description", request.Description ?? ""), ("$questions", JsonSerializer.Serialize(request.Questions, Json)), ("$deadline", request.Deadline), ("$now", Maintenance.Now)); insert.ExecuteNonQuery();
+                // A picture must be one the owner just uploaded and has not put anywhere else yet.
+                foreach (var picture in pictures)
+                {
+                    using var check = Store.Command(connection, "SELECT Name FROM Attachments a WHERE Id=$id AND OwnerId=$owner AND MessageId IS NULL AND DeletedAt IS NULL AND ExpiresAt>$now AND UploadedAt>$cutoff AND NOT EXISTS(SELECT 1 FROM SubmissionFiles WHERE AttachmentId=a.Id) AND NOT EXISTS(SELECT 1 FROM ScheduledAttachments WHERE AttachmentId=a.Id) AND NOT EXISTS(SELECT 1 FROM SurveyFiles WHERE AttachmentId=a.Id)", transaction,
+                        ("$id", picture), ("$owner", owner.Id), ("$now", Maintenance.Now), ("$cutoff", Maintenance.Now - 86_400_000));
+                    if (check.ExecuteScalar() is not string name || !new[] { ".png", ".jpg", ".jpeg", ".gif", ".bmp" }.Contains(Path.GetExtension(name).ToLowerInvariant()) || !File.Exists(Path.Combine(store.Files, picture))) return Error("안내문 그림을 다시 넣어 주세요.");
+                }
+                using var insert = Store.Command(connection, "INSERT INTO Surveys(Id,OwnerId,Title,Description,Questions,Deadline,CreatedAt,Anonymous,Format) VALUES($id,$owner,$title,$description,$questions,$deadline,$now,$anonymous,$format)", transaction,
+                    ("$format", request.Format is null ? null : JsonSerializer.Serialize(request.Format, Json)), ("$anonymous", request.Anonymous), ("$id", id), ("$owner", owner.Id), ("$title", request.Title.Trim()), ("$description", request.Description ?? ""), ("$questions", JsonSerializer.Serialize(request.Questions, Json)), ("$deadline", request.Deadline), ("$now", Maintenance.Now)); insert.ExecuteNonQuery();
                 foreach (var user in targets) { using var target = Store.Command(connection, "INSERT INTO SurveyTargets VALUES($id,$user)", transaction, ("$id", id), ("$user", user)); target.ExecuteNonQuery(); }
+                // The pictures stay a year past the deadline, so a closed survey still shows its notice whole.
+                foreach (var picture in pictures)
+                {
+                    using var link = Store.Command(connection, "INSERT INTO SurveyFiles VALUES($id,$file)", transaction, ("$id", id), ("$file", picture)); link.ExecuteNonQuery();
+                    using var keep = Store.Command(connection, "UPDATE Attachments SET ExpiresAt=MAX(COALESCE(ExpiresAt,0),$until) WHERE Id=$file", transaction, ("$until", request.Deadline + 366L * 86_400_000), ("$file", picture)); keep.ExecuteNonQuery();
+                }
                 transaction.Commit();
             }
             await Notify(hub, targets, "SurveyChanged", id); return Results.Ok(new { id });
@@ -128,7 +146,7 @@ public static class CollaborationFeatures
               EXISTS(SELECT 1 FROM SurveyResponses WHERE SurveyId=s.Id AND UserId=$user) OR EXISTS(SELECT 1 FROM SurveyVoters WHERE SurveyId=s.Id AND UserId=$user),
               s.Anonymous,EXISTS(SELECT 1 FROM SurveyTargets WHERE SurveyId=s.Id AND UserId=$user)
             FROM Surveys s JOIN Users u ON u.Id=s.OwnerId WHERE s.OwnerId=$user OR EXISTS(SELECT 1 FROM SurveyTargets WHERE SurveyId=s.Id AND UserId=$user) ORDER BY s.CreatedAt DESC,s.Id
-            """, r => new { id = r.GetString(0), ownerId = r.GetString(1), title = r.GetString(2), ownerName = r.GetString(3), deadline = r.GetInt64(4), closed = r.GetBoolean(5) || r.GetInt64(4) <= Maintenance.Now, targetCount = r.GetInt32(6), responseCount = r.GetInt32(7), answered = r.GetBoolean(8), anonymous = r.GetBoolean(9), target = r.GetBoolean(10) }, ("$user", UserId(c))));
+            """, r => new { id = r.GetString(0), ownerId = r.GetString(1), title = r.GetString(2), ownerName = r.GetString(3), deadline = r.GetInt64(4), closed = r.GetBoolean(5) || r.GetInt64(4) <= Maintenance.Now, targetCount = r.GetString(1) == UserId(c) ? r.GetInt32(6) : 0, responseCount = r.GetString(1) == UserId(c) ? r.GetInt32(7) : 0, answered = r.GetBoolean(8), anonymous = r.GetBoolean(9), target = r.GetBoolean(10) }, ("$user", UserId(c))));
         api.MapGet("/surveys/{id}", IResult (string id, HttpContext c) =>
         {
             var survey = GetSurvey(store, id, UserId(c));
@@ -136,7 +154,7 @@ public static class CollaborationFeatures
             var answer = store.Query("SELECT Answers FROM SurveyResponses WHERE SurveyId=$id AND UserId=$user", r => JsonSerializer.Deserialize<string[]>(r.GetString(0), Json)!, ("$id", id), ("$user", UserId(c))).FirstOrDefault();
             var voted = store.Query("SELECT 1 FROM SurveyVoters WHERE SurveyId=$id AND UserId=$user", r => r.GetInt32(0), ("$id", id), ("$user", UserId(c))).Count > 0;
             var canAnswer = !voted && store.Query("SELECT 1 FROM SurveyTargets WHERE SurveyId=$id AND UserId=$user", r => r.GetInt32(0), ("$id", id), ("$user", UserId(c))).Count > 0;
-            return Results.Ok(new { survey.Id, survey.OwnerId, survey.Title, survey.Description, survey.Questions, survey.Deadline, closed = survey.Closed || survey.Deadline <= Maintenance.Now, canAnswer, answers = answer, survey.Anonymous, answered = voted || answer is not null });
+            return Results.Ok(new { survey.Id, survey.OwnerId, survey.Title, survey.Description, survey.Questions, survey.Deadline, closed = survey.Closed || survey.Deadline <= Maintenance.Now, canAnswer, answers = answer, survey.Anonymous, answered = voted || answer is not null, survey.Format });
         });
         api.MapPost("/surveys/{id}/answers", async Task<IResult> (string id, SurveyAnswer request, HttpContext c, IHubContext<MessageHub> hub) =>
         {
@@ -179,6 +197,13 @@ public static class CollaborationFeatures
             transaction.Commit(); return Results.Ok();
         });
         api.MapPost("/surveys/{id}/close", IResult (string id, HttpContext c) => store.Execute("UPDATE Surveys SET Closed=1 WHERE Id=$id AND OwnerId=$user", ("$id", id), ("$user", UserId(c))) > 0 ? Results.Ok() : Results.NotFound());
+        // Who has not answered yet, for the owner to remind. An anonymous survey only knows who voted, never what.
+        api.MapGet("/surveys/{id}/pending", IResult (string id, HttpContext c) =>
+        {
+            var survey = GetSurvey(store, id, UserId(c));
+            if (survey is null || survey.OwnerId != UserId(c)) return Results.NotFound();
+            return Results.Ok(store.Query("SELECT t.UserId FROM SurveyTargets t JOIN Users u ON u.Id=t.UserId WHERE t.SurveyId=$id AND u.Active=1 AND NOT EXISTS(SELECT 1 FROM SurveyResponses WHERE SurveyId=t.SurveyId AND UserId=t.UserId) AND NOT EXISTS(SELECT 1 FROM SurveyVoters WHERE SurveyId=t.SurveyId AND UserId=t.UserId) ORDER BY u.Name", r => r.GetString(0), ("$id", id)));
+        });
         api.MapGet("/surveys/{id}/results", IResult (string id, HttpContext c) =>
         {
             var survey = GetSurvey(store, id, UserId(c));
@@ -188,9 +213,9 @@ public static class CollaborationFeatures
             return Results.Ok(new { survey.Questions, survey.Anonymous, responses });
         });
     }
-    sealed record Survey(string Id, string OwnerId, string Title, string Description, SurveyQuestion[] Questions, long Deadline, bool Closed, bool Anonymous);
-    static Survey? GetSurvey(Store store, string id, string user) => store.Query("SELECT Id,OwnerId,Title,Description,Questions,Deadline,Closed,Anonymous FROM Surveys s WHERE Id=$id AND (OwnerId=$user OR EXISTS(SELECT 1 FROM SurveyTargets WHERE SurveyId=s.Id AND UserId=$user))",
-        r => new Survey(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), JsonSerializer.Deserialize<SurveyQuestion[]>(r.GetString(4), Json)!, r.GetInt64(5), r.GetBoolean(6), r.GetBoolean(7)), ("$id", id), ("$user", user)).FirstOrDefault();
+    sealed record Survey(string Id, string OwnerId, string Title, string Description, SurveyQuestion[] Questions, long Deadline, bool Closed, bool Anonymous, SchoolMessenger.Contracts.MessageFormat? Format);
+    static Survey? GetSurvey(Store store, string id, string user) => store.Query("SELECT Id,OwnerId,Title,Description,Questions,Deadline,Closed,Anonymous,Format FROM Surveys s WHERE Id=$id AND (OwnerId=$user OR EXISTS(SELECT 1 FROM SurveyTargets WHERE SurveyId=s.Id AND UserId=$user))",
+        r => new Survey(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), JsonSerializer.Deserialize<SurveyQuestion[]>(r.GetString(4), Json)!, r.GetInt64(5), r.GetBoolean(6), r.GetBoolean(7), r.IsDBNull(8) ? null : JsonSerializer.Deserialize<SchoolMessenger.Contracts.MessageFormat>(r.GetString(8), Json)), ("$id", id), ("$user", user)).FirstOrDefault();
     static async Task Notify(IHubContext<MessageHub> hub, IEnumerable<string> users, string name, string id)
     { try { await hub.Clients.Groups(users.Distinct()).SendAsync(name, id); } catch { /* Durable rows are available after reconnection. */ } }
 }

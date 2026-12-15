@@ -22,6 +22,8 @@ class Client{
   for(const cookie of response.headers.getSetCookie()){const p=cookie.split(';')[0],i=p.indexOf('=');this.cookies.set(p.slice(0,i),p.slice(i+1));}
   const text=await response.text();assert.equal(response.status,status,method+' '+route+' '+text);return text&&response.headers.get('Content-Type')?.includes('json')?JSON.parse(text):text;
  }
+ get cookie(){return [...this.cookies].map(([k,v])=>k+'='+v).join('; ');}
+ async upload(name,bytes){const response=await fetch(this.base+'/api/attachments',{method:'POST',headers:{Cookie:this.cookie,'X-CSRF-TOKEN':this.csrf,'Content-Type':'application/octet-stream','X-Gyomutalk-File-Name':encodeURIComponent(name)},body:bytes});const text=await response.text();assert.equal(response.status,200,text);return JSON.parse(text);}
  async login(username='admin'){this.csrf=(await this.request('session')).csrfToken;await this.request('login','POST',{username,password,rememberLogin:false});const s=await this.request('session');this.csrf=s.csrfToken;this.user=s.user;return this;}
 }
 const base='http://127.0.0.1:'+await port(),dll=path.join(root,'src/SchoolMessenger.Server/bin/Debug/net10.0/SchoolMessenger.Server.dll');
@@ -91,7 +93,7 @@ try{
  assert.deepEqual((await a.request('chats/'+other+'/messages')).map(m=>m.body),['새 내용']);
  check('after saving, only messages new to this account are handed out');
 
- const survey=extra=>a.request('surveys','POST',{title:'가상 설문',description:'',deadline:Date.now()+86400000,targetIds:[a.user.id,b.user.id,c.user.id],all:false,questions:[{text:'가능한 시간',kind:'choice',required:true,options:['15시','16시']},{text:'의견',kind:'text',required:false,options:[]}],...extra});
+ const survey=(extra,status=200)=>a.request('surveys','POST',{title:'가상 설문',description:'',deadline:Date.now()+86400000,targetIds:[a.user.id,b.user.id,c.user.id],all:false,questions:[{text:'가능한 시간',kind:'choice',required:true,options:['15시','16시']},{text:'의견',kind:'text',required:false,options:[]}],...extra},status);
  const named=(await survey({})).id;
  await b.request('surveys/'+named+'/answers','POST',{answers:['15시','이름 있는 의견']});
  await b.request('surveys/'+named+'/answers','POST',{answers:['16시','이름 있는 의견']});
@@ -121,6 +123,29 @@ try{
  assert.deepEqual((await a.request('surveys/'+hidden+'/results')).responses,[]);
  assert.equal((await a.request('surveys')).find(s=>s.id===hidden).responseCount,2);
  check('anonymous answers move to the owner PC and leave the server, keeping only the count');
+
+ // A notice with a look and a picture: the people asked see both, nobody else can fetch the picture, and it stays put.
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64');
+ const picture=await a.upload('가상그림.png',png);
+ const look={runs:[{text:'굵은 안내',bold:true,color:'#BA3434'},{text:'[그림]',image:picture.id}]};
+ await survey({description:'다른 글',format:look},400);
+ const styled=(await survey({description:'굵은 안내[그림]',format:look})).id;
+ const shownTo=await b.request('surveys/'+styled);assert.equal(shownTo.format.runs[0].bold,true);assert.equal(shownTo.format.runs[0].color,'#BA3434');assert.equal(shownTo.format.runs[1].image,picture.id);
+ assert.equal((await fetch(base+'/api/attachments/'+picture.id+'/download',{headers:{Cookie:b.cookie}})).status,200);
+ assert.equal((await fetch(base+'/api/attachments/'+picture.id+'/download',{headers:{Cookie:admin.cookie}})).status,404);
+ await a.request('attachments/'+picture.id,'DELETE',undefined,404);
+ await survey({description:'굵은 안내[그림]',format:look},400);
+ check('a survey notice keeps its look and pictures; only its people may fetch a picture, which cannot be deleted or reused');
+ const listed=who=>who.request('surveys').then(all=>all.find(s=>s.id===styled));
+ assert.equal((await listed(b)).responseCount,0);assert.equal((await listed(b)).targetCount,0);
+ await b.request('surveys/'+styled+'/answers','POST',{answers:['15시','']});
+ assert.equal((await listed(a)).responseCount,1);assert.equal((await listed(a)).targetCount,3);assert.equal((await listed(c)).responseCount,0);
+ check('how many answered is shown to the owner only');
+ assert.deepEqual((await a.request('surveys/'+styled+'/pending')).sort(),[a.user.id,c.user.id].sort());
+ await b.request('surveys/'+styled+'/pending','GET',undefined,404);
+ await c.request('surveys/'+hidden+'/answers','POST',{answers:['15시','']},409);
+ assert.deepEqual(await a.request('surveys/'+hidden+'/pending'),[a.user.id]);
+ check('the owner gets who has not answered yet, named or anonymous, and nobody else does');
 
  const db=new DatabaseSync(path.join(data,'school.db'),{readOnly:true});
  const columns=name=>db.prepare('PRAGMA table_info('+name+')').all().map(x=>x.name);

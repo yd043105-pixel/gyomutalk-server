@@ -22,7 +22,8 @@ public partial class MailboxWindow : Window
     int detailsOpening;
     public MailboxWindow(MainWindow main, string box = "received", Person? person = null)
     {
-        this.main = main; this.box = person is null ? box : "conversation"; personId = person?.Id;
+        // Unread messages are no box of their own any more: they lead 받은 메시지, so opening one does not take it off the list.
+        this.main = main; this.box = person is not null ? "conversation" : box == "unread" ? "received" : box; personId = person?.Id;
         main.RegisterWorkWindow(this); Resources = main.Resources; InitializeComponent(); StatusTone.Watch(StatusLabel);
         System.ComponentModel.DependencyPropertyDescriptor.FromProperty(VisibilityProperty, typeof(ScrollViewer)).AddValueChanged(DetailPanel, (_, _) => ShowAttachments());
         MessageList.ItemsSource = messages;
@@ -53,11 +54,15 @@ public partial class MailboxWindow : Window
             if (personId is not null) path += "&person=" + Uri.EscapeDataString(personId);
             var answer = await Api.Get<MessageItem[]>(path); fetched = (more ? fetched : 0) + answer.Length;
             var rows = answer.Select(Local).Where(r => r.Title.Length > 0).ToList();
+            // Every unread message leads the list, also one older than the first hundred.
+            if (box == "received" && !more) rows.AddRange((await Api.Get<MessageItem[]>(path.Replace("box=received", "box=unread"))).Select(Local).Where(r => r.Title.Length > 0 && rows.All(x => x.Id != r.Id)));
             if (!more && SearchBox.Text.Trim() is { Length: > 0 } query) rows.AddRange(LocalMatches(query).Where(m => rows.All(r => r.Id != m.Id)));
             // A list refresh started earlier must not clear or replace a message the user just opened.
             if(detailsOpening>0||selectionVersion!=taskPromptVersion||detail?.Message.Id!=selected)return;
             if (!more) all.Clear();
             foreach (var row in rows) if (!all.Any(m => m.Id == row.Id)) all.Add(row with { IsSent = row.SenderId == Api.Session!.User!.Id });
+            all.Sort((x, y) => y.CreatedAt.CompareTo(x.CreatedAt));
+            foreach (var row in all) if (row.IsUnread) pinned.Add(row.Id);
             Render(selected);
             ListHint.Text = $"{all.Count}개 표시 · 한 번에 100개 조회";
             UpdateMailboxLayout(all.Count == 0);
@@ -74,6 +79,9 @@ public partial class MailboxWindow : Window
     static string Topic(MessageItem m) => SchoolMessenger.Shared.MessageText.Topic(string.IsNullOrWhiteSpace(m.Title) ? m.Preview : m.Title);
     // Messages that share a topic are one conversation when at least one of them is a reply. The newest is the row;
     // opened, the older ones follow it, indented. A selected message inside a closed conversation opens it.
+    // Unread when the list came in: these stay on top, oldest first, until the list is opened again, so a message being
+    // read does not jump away under the reader.
+    readonly HashSet<string> pinned = [];
     void Render(string? selected)
     {
         var threads = all.GroupBy(Topic).Where(g => g.Count() > 1 && g.Any(m => SchoolMessenger.Shared.MessageText.IsReply(m.Title))).ToDictionary(g => g.Key, g => g.ToList());
@@ -81,7 +89,8 @@ public partial class MailboxWindow : Window
         rendering = true;
         messages.Clear();
         var shown = new HashSet<string>();
-        foreach (var m in all)
+        var ordered = box == "received" ? all.Where(m => pinned.Contains(m.Id)).OrderBy(m => m.CreatedAt).Concat(all.Where(m => !pinned.Contains(m.Id))) : all;
+        foreach (var m in ordered)
         {
             var topic = Topic(m);
             if (!threads.TryGetValue(topic, out var thread)) { messages.Add(m); continue; }
@@ -232,14 +241,14 @@ public partial class MailboxWindow : Window
     { if (!rendering && MessageList.SelectedItem is MessageItem item) await Run(() => OpenDetail(item.Id)); }
     async void ChangeBox(object sender, RoutedEventArgs e)
     {
-        box = ((System.Windows.Controls.Button)sender).Uid; UpdateTabs();
+        box = ((System.Windows.Controls.Button)sender).Uid; UpdateTabs(); pinned.Clear();
         BoxTitle.Text = "메시지함";
         detail = null; ResetTaskPrompt(); DetailPanel.Visibility = Visibility.Collapsed; EmptyHint.Visibility = Visibility.Visible;
         await Run(() => Refresh());
     }
     void UpdateTabs()
     {
-        foreach (var tab in new[] { ReceivedTab, UnreadTab, SentTab })
+        foreach (var tab in new[] { ReceivedTab, SentTab })
         {
             tab.Tag = tab.Uid == box ? "selected" : null;
         }
@@ -262,7 +271,6 @@ public partial class MailboxWindow : Window
         MailboxEmptyTitle.Text = !empty ? "메시지를 선택하세요" : filtered ? "검색 결과가 없습니다" : box switch
         {
             "sent" => "보낸 메시지가 없습니다",
-            "unread" => "미확인 메시지가 없습니다",
             "conversation" => "주고받은 메시지가 없습니다",
             _ => "받은 메시지가 없습니다"
         };
