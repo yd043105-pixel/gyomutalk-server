@@ -26,11 +26,11 @@
       <Button x:Name="AnswerButton" Content="응답 저장" Click="SaveAnswer" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,16,0,0" IsEnabled="False"/>
      </StackPanel></ScrollViewer></TabItem>
      <TabItem x:Name="ResultsTab"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="24,20">
-      <DockPanel>
+      <WrapPanel><TextBlock x:Name="ResultTitle" FontSize="15" FontWeight="Bold" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0"/><Border x:Name="ResultTag" Background="{DynamicResource Pale}" CornerRadius="10" Padding="9,2" VerticalAlignment="Center" Visibility="Collapsed"><TextBlock Text="익명" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Blue}"/></Border></WrapPanel>
+      <DockPanel Margin="0,8,0,12">
        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top"><Button x:Name="RemindButton" Content="안 한 사람에게 알림" Click="RemindPending" ToolTip="아직 응답하지 않은 사람에게만 알림 메시지를 다시 보냅니다." Margin="8,0,0,0"/><Button x:Name="CloseButton" Content="설문 종료" Click="CloseSurvey" Style="{StaticResource DangerButton}" Margin="8,0,8,0"/><Button Content="CSV 저장" Click="ExportResults"/></StackPanel>
-       <WrapPanel VerticalAlignment="Center"><TextBlock x:Name="ResultTitle" FontSize="15" FontWeight="Bold" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0"/><Border x:Name="ResultTag" Background="{DynamicResource Pale}" CornerRadius="10" Padding="9,2" VerticalAlignment="Center" Visibility="Collapsed"><TextBlock Text="익명" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Blue}"/></Border></WrapPanel>
+       <TextBlock x:Name="ResultSummary" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" VerticalAlignment="Center"/>
       </DockPanel>
-      <TextBlock x:Name="ResultSummary" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,8,0,12"/>
       <StackPanel x:Name="ResultsPanel"/>
       <TextBlock x:Name="ResultNote" FontSize="12" Foreground="{DynamicResource Faint}" TextWrapping="Wrap" Margin="0,4,0,0" Text="응답자가 적거나 결과를 실시간으로 지켜보면, 답변 내용과 응답 시점만으로 누구인지 짐작될 수 있습니다." Visibility="Collapsed"/>
      </StackPanel></ScrollViewer></TabItem>

@@ -34,7 +34,7 @@ class Client{
   for(const cookie of response.headers.getSetCookie()){const p=cookie.split(';')[0],i=p.indexOf('=');this.cookies.set(p.slice(0,i),p.slice(i+1));}
   const text=await response.text();assert.equal(response.status,status,method+' '+route+' '+text);return text&&response.headers.get('Content-Type')?.includes('json')?JSON.parse(text):text;
  }
- async login(username='admin'){this.csrf=(await this.request('session')).csrfToken;await this.request('login','POST',{username,password,rememberLogin:false});const s=await this.request('session');this.csrf=s.csrfToken;this.user=s.user;return this;}
+ async login(username='admin'){this.csrf=(await this.request('session')).csrfToken;await this.request('login','POST',{username,password,rememberLogin:false});const s=await this.request('session');this.csrf=s.csrfToken;this.user=s.user;await this.request('activities/unlock','POST',{password});return this;}
  upload(bytes,name,status=200){const form=new FormData();form.set('file',new Blob([bytes]),name);return this.request('activities/students/read','POST',form,status);}
 }
 const bytes=s=>Buffer.from(s.replace(/-/g,'+').replace(/_/g,'/'),'base64');
@@ -159,6 +159,38 @@ try{
  assert.equal(host.context.load(id,one.token).acts.length,1);assert.deepEqual(host.context.load(id,one.token).mine,[band]);
  check('폐강 takes an activity off with its seats, so its students may pick another');
 
+ const who=name=>result.students.find(s=>s.name===name).id;
+ result=await duty.request(`activities/rounds/${id}/results`);
+ await duty.request(`activities/rounds/${id}/add-many`,'POST',{studentIds:[who('가상이'),who('가상사'),who('가상오')],activity:band},502);
+ assert.deepEqual([picks('가상이'),picks('가상사')],[[],[]]);assert.equal(host.context.load(id,S('가상이')).acts.find(a=>a.id===band).left,2);
+ result=await duty.request(`activities/rounds/${id}/add-many`,'POST',{studentIds:[who('가상이'),who('가상사')],activity:band});
+ assert.deepEqual([picks('가상이'),picks('가상사')],[[band],[band]]);assert.equal(host.context.load(id,S('가상사')).acts.find(a=>a.id===band).left,0);
+ await duty.request(`activities/rounds/${id}/add-many`,'POST',{studentIds:[],activity:band},400);
+ await teacher.request(`activities/rounds/${id}/add-many`,'POST',{studentIds:[who('가상이')],activity:band},403);
+ result=await duty.request(`activities/rounds/${id}/drop`,'POST',{studentId:who('가상사'),activity:band});
+ check('several students not signed up go into one activity at once, all or none: too few seats changes nothing');
+
+ const second=(await duty.request('activities/students')).find(s=>s.name==='가상이');
+ await duty.request(`activities/students/${second.id}`,'POST',{grade:1,classNo:1,number:1,name:'가상이'},409);
+ assert.equal((await duty.request(`activities/students/${second.id}`,'POST',{grade:1,classNo:3,number:9,name:'가상이수정'})).gradeChanged,false);
+ const renamed=(await duty.request(`activities/rounds/${id}/links`)).find(l=>l.name==='가상이수정');
+ assert.equal(new URL(renamed.link).searchParams.get('t'),S('가상이'));assert.deepEqual(me(new URL(renamed.link).hash.slice(1)),{n:'가상이수정',g:1,c:3,no:9});
+ assert.deepEqual(host.context.load(id,S('가상이')).mine,[band]);assert.ok(![...host.props.values()].some(v=>v.includes('가상')),'Google still keeps no names');
+ assert.equal((await duty.request(`activities/students/${second.id}`,'POST',{grade:2,classNo:3,number:9,name:'가상이수정'})).gradeChanged,true);
+ r=host.context.load(id,S('가상이'));assert.deepEqual(r.mine,[]);assert.deepEqual(r.acts.map(a=>a.name),['밴드','독서']);
+ result=await duty.request(`activities/rounds/${id}/refresh`,'POST');assert.deepEqual(picks('가상이수정'),[]);
+ await duty.request(`activities/students/${second.id}`,'POST',{grade:4,classNo:1,number:1,name:'x'},400);
+ await duty.request(`activities/students/${'0'.repeat(32)}`,'POST',{grade:1,classNo:9,number:9,name:'x'},404);
+ check('the duty fixes a student\'s class, number and name without touching Google or the link; a new grade drops their seats and follows the new grade');
+
+ await duty.request('activities/lock','POST');
+ await duty.request('activities/students','GET',undefined,423);
+ await duty.request('activities/unlock','POST',{password:'wrong'},400);
+ await duty.request('activities/students','GET',undefined,423);
+ await duty.request('activities/unlock','POST',{password});
+ await duty.request('activities/students');
+ check('the window opens with the teacher\'s own password again; locked, nothing answers; a wrong password keeps it locked');
+
  const fourth=(await duty.request('activities/students')).find(s=>s.name==='가상삼');await duty.request(`activities/students/${fourth.id}/delete`,'POST');
  assert.equal(host.context.load(id,S('가상삼')).error,'gone');assert.equal(host.context.load(id,S('가상사')).acts.find(a=>a.id===band).left,3);
  assert.deepEqual(host.context.load(id,one.token).mine,[band]);
@@ -180,6 +212,15 @@ try{
  assert.ok(![...host.props.keys()].some(k=>k.includes(late.id)));assert.equal(host.context.load(late.id,lateToken).error,'gone');
  assert.equal((await duty.request('activities/rounds')).length,1);
  check('deleting a round takes it off Google too');
+
+ const before=(await duty.request('activities/script')).code;
+ await duty.request('activities/secret','POST');
+ assert.equal((await duty.request('activities/setup')).scriptCurrent,false);
+ await duty.request(`activities/rounds/${id}/refresh`,'POST',undefined,502);
+ const after=(await duty.request('activities/script')).code;assert.notEqual(after,before);
+ host.load(after);assert.equal((await duty.request('activities/connect','POST',{url:host.url})).scriptCurrent,true);
+ assert.equal((await duty.request(`activities/rounds/${id}/refresh`,'POST')).students.filter(s=>s.picks.length).length,2);
+ check('a new Google key stops the old script at once; after pasting the new code the seats are all still there');
 
  await stop();await start();
  assert.equal((await (await new Client(base0).login('course-a')).request(`activities/rounds/${id}/results`)).students.filter(s=>s.picks.length).length,2);

@@ -717,7 +717,7 @@ adminApi.AddEndpointFilter(async (context, next) =>
 AttachmentPolicy.Map(api,adminApi,attachmentPolicy);
 StaffAccounts.Map(app,adminApi,store,hasher);
 OfficeFeatures.Map(api,adminApi,store);
-CourseSelection.Map(api,store,deploymentReview,app.Configuration,app.Environment);
+CourseSelection.Map(api,store,deploymentReview,app.Configuration,app.Environment,hasher);
 CollaborationFeatures.Map(api, store);
 TaskFeatures.Map(api, store);
 SubmissionFeatures.Map(api, store, app.Configuration, app.Environment);

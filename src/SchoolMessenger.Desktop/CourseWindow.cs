@@ -43,6 +43,8 @@ public sealed class CourseWindow : Window
     static readonly CultureInfo Korean = CultureInfo.GetCultureInfo("ko-KR");
     static readonly TimeSpan Korea = TimeSpan.FromHours(9);
     string resultView = "counts"; string search = ""; int pickGrade; int pickClass; bool waitingOnly;
+    // Students ticked under 미신청 학생만, to go into one activity together.
+    readonly HashSet<string> chosen = [];
 
     public CourseWindow(MainWindow main)
     {
@@ -52,17 +54,82 @@ public sealed class CourseWindow : Window
         var dock = new DockPanel(); DockPanel.SetDock(status, Dock.Bottom); dock.Children.Add(status);
         footer.SetResourceReference(Border.BorderBrushProperty, "Line"); DockPanel.SetDock(footer, Dock.Bottom); dock.Children.Add(footer);
         page.Content = body; dock.Children.Add(page);
-        dock.SetResourceReference(BackgroundProperty, "Surface"); Content = dock;
-        Loaded += async (_, _) => await Run(Open);
-        Closed += (_, _) => { try { if (Directory.Exists(PrintFolder)) Directory.Delete(PrintFolder, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } };
+        dock.SetResourceReference(BackgroundProperty, "Surface");
+        var root = new Grid(); root.Children.Add(dock); lockLayer.Child = LockCard(); lockLayer.SetResourceReference(Border.BackgroundProperty, "Surface"); root.Children.Add(lockLayer); Content = root;
+        var idle = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
+        idle.Tick += (_, _) => { if (opened && lockLayer.Visibility != Visibility.Visible && DateTime.UtcNow - lastInput > IdleLimit) { _ = Release(); Lock("10분 동안 쓰지 않아 잠갔습니다.", false); } };
+        PreviewMouseDown += (_, _) => Touch(); PreviewKeyDown += (_, _) => Touch();
+        Loaded += (_, _) => { Lock("", false); idle.Start(); };
+        Closed += (_, _) =>
+        {
+            idle.Stop(); _ = Release();
+            try { if (Directory.Exists(PrintFolder)) Directory.Delete(PrintFolder, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        };
+    }
+
+    // ── Lock: the teacher's own 교무톡 password opens the window and is asked again after ten idle minutes, so a teacher PC
+    // left signed in cannot be used by someone passing by. The server keeps the same rule, so nothing answers while locked. ──
+    readonly Border lockLayer = new() { Visibility = Visibility.Collapsed };
+    readonly PasswordBox lockBox = new() { MaxLength = 128 };
+    readonly TextBlock lockNote = new() { TextWrapping = TextWrapping.Wrap, FontSize = 13, Margin = new Thickness(0, 8, 0, 0) };
+    bool opened, unlocking, interrupted; DateTime lastInput = DateTime.UtcNow, lastTouch = DateTime.UtcNow;
+    static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(10);
+    Border LockCard()
+    {
+        var stack = new StackPanel();
+        stack.Children.Add(AdminUi.Heading("특별활동 신청 잠금", 18));
+        var why = AdminUi.Label("자리를 비운 사이 다른 사람이 바꾸지 못하게, 교무톡에 로그인할 때 쓰는 비밀번호를 한 번 더 넣으세요.", "Muted", 13); why.Margin = new Thickness(0, 6, 0, 14); stack.Children.Add(why);
+        AutomationProperties.SetName(lockBox, "교무톡 비밀번호"); stack.Children.Add(lockBox);
+        lockNote.SetResourceReference(TextBlock.ForegroundProperty, "Danger"); lockNote.Visibility = Visibility.Collapsed; stack.Children.Add(lockNote);
+        var open = new Button { Content = "열기", Margin = new Thickness(0, 14, 0, 0) }; open.SetResourceReference(StyleProperty, "PrimaryButton");
+        open.Click += async (_, _) => await UnlockAsync(); lockBox.KeyDown += async (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) await UnlockAsync(); };
+        stack.Children.Add(open);
+        var help = AdminUi.Label("비밀번호를 잊었으면 관리자에게 ‘계정 초기화’를 요청하세요. 10분 동안 쓰지 않으면 다시 잠깁니다.", "Faint", 12); help.Margin = new Thickness(0, 12, 0, 0); stack.Children.Add(help);
+        var card = AdminUi.Card(stack, 24); card.Width = 380; card.HorizontalAlignment = HorizontalAlignment.Center; card.VerticalAlignment = VerticalAlignment.Center; return card;
+    }
+    void Lock(string why, bool midAction)
+    {
+        interrupted |= midAction; lockNote.Text = why; lockNote.Visibility = why.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        lockBox.Clear(); lockLayer.Visibility = Visibility.Visible;
+        // The screen tour signs in with a throwaway password and fills it here, so it can go on past the lock.
+        if (Environment.GetEnvironmentVariable("YY_SCREEN_TOUR") is { Length: > 0 } && Environment.GetEnvironmentVariable("SCHOOL_UI_PASSWORD") is { Length: > 0 } test) lockBox.Password = test;
+        Dispatcher.InvokeAsync(() => lockBox.Focus(), DispatcherPriority.Input);
+    }
+    async Task UnlockAsync()
+    {
+        if (unlocking) return; unlocking = true;
+        try
+        {
+            await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, "api/activities/unlock", new { password = lockBox.Password });
+            lockBox.Clear(); lockLayer.Visibility = Visibility.Collapsed; lastInput = lastTouch = DateTime.UtcNow;
+            if (!opened) { opened = true; await Run(Open); }
+            else if (interrupted) Say("잠금을 풀었습니다. 방금 누른 것을 한 번 더 누르세요.", false);
+            interrupted = false;
+        }
+        catch (Exception e) when (e is InvalidOperationException or HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        { lockNote.Text = e.Message; lockNote.Visibility = Visibility.Visible; lockBox.Clear(); lockBox.Focus(); }
+        finally { unlocking = false; }
+    }
+    // Using the window keeps the server side open too, so a long form typed without a click to the server is not refused on save.
+    void Touch()
+    {
+        if (lockLayer.Visibility == Visibility.Visible) return;
+        lastInput = DateTime.UtcNow;
+        if (opened && lastInput - lastTouch > TimeSpan.FromMinutes(4)) { lastTouch = lastInput; _ = Quietly(() => api.Get<Setup>("api/activities/setup")); }
+    }
+    Task Release() => Quietly(() => api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, "api/activities/lock"));
+    static async Task Quietly<T>(Func<Task<T>> call)
+    {
+        try { await call(); } catch (Exception e) when (e is InvalidOperationException or HttpRequestException or TaskCanceledException or System.Text.Json.JsonException) { }
     }
 
     // One action at a time; a slow one says what it is doing, and a failure stays on screen with what to do next.
     async Task Run(Func<Task> action, string? doing = null)
     {
-        if (busy) return; busy = true; body.IsEnabled = footer.IsEnabled = false;
+        if (busy) return; busy = true; body.IsEnabled = footer.IsEnabled = false; lastTouch = DateTime.UtcNow;
         Say(doing ?? "", false);
         try { await action(); if (doing is not null && status.Text == doing) Say("", false); }
+        catch (ApiRequestException e) when ((int)e.StatusCode == 423) { Say("", false); Lock(e.Message, true); }
         catch (Exception e) when (e is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException or System.Text.Json.JsonException) { Say(e.Message, true); }
         finally { busy = false; body.IsEnabled = footer.IsEnabled = true; }
     }
@@ -294,6 +361,7 @@ public sealed class CourseWindow : Window
         var top = new WrapPanel(); top.Children.Add(AdminUi.SearchField(find, "이름·초성 검색")); find.Text = search;
         var only = new CheckBox { Content = "미신청 학생만", IsChecked = waitingOnly, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 8) }; top.Children.Add(only); box.Children.Add(top);
         var chips = new StackPanel(); box.Children.Add(chips);
+        var bulk = new WrapPanel { Margin = new Thickness(0, 2, 0, 6) }; box.Children.Add(bulk);
         var list = new StackPanel(); box.Children.Add(list);
         WrapPanel Chips(IEnumerable<(string Label, bool On, Action Pick)> items)
         {
@@ -317,8 +385,46 @@ public sealed class CourseWindow : Window
                 chips.Children.Add(Chips(classes.Select(c => { var room = results.Students.Where(s => s.Grade == pickGrade && s.ClassNo == c).ToArray(); return ($"{c}반 {room.Count(s => s.Picks.Length > 0)}/{room.Length}", c == pickClass, (Action)(() => pickClass = c)); })));
             }
             var shown = results.Students.Where(s => searching ? Matches(s.Name, search.Trim()) : s.Grade == pickGrade && s.ClassNo == pickClass).Where(s => !waitingOnly || s.Picks.Length == 0).Take(200).ToArray();
+            bulk.Children.Clear(); chosen.IntersectWith(results.Students.Where(s => s.Picks.Length == 0 && s.Linked).Select(s => s.Id));
             if (shown.Length == 0) { var none = AdminUi.Label(searching ? "찾는 학생이 없습니다." : "이 반에는 미신청 학생이 없습니다.", "Faint", 13); none.Margin = new Thickness(0, 8, 0, 0); list.Children.Add(none); return; }
-            foreach (var s in shown) list.Children.Add(Person(results, s));
+            var ticking = waitingOnly ? shown.Where(s => s.Picks.Length == 0 && s.Linked).ToArray() : [];
+            if (ticking.Length > 0) Bulk(ticking);
+            foreach (var s in shown)
+            {
+                var row = Person(results, s);
+                if (!ticking.Contains(s)) { list.Children.Add(row); continue; }
+                var tick = new CheckBox { IsChecked = chosen.Contains(s.Id), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 6, 0) }; AutomationProperties.SetName(tick, s.Name + " 고르기");
+                tick.Click += (_, _) => { if (tick.IsChecked == true) chosen.Add(s.Id); else chosen.Remove(s.Id); bulk.Children.Clear(); Bulk(ticking); };
+                var line = new Grid(); line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); line.ColumnDefinitions.Add(new ColumnDefinition());
+                line.Children.Add(tick); Grid.SetColumn(row, 1); line.Children.Add(row); list.Children.Add(line);
+            }
+        }
+        // Ticked students go into one activity in one step; only activities with room for all of them can be picked.
+        void Bulk(Answer[] ticking)
+        {
+            var all = new CheckBox { Content = $"보이는 {ticking.Length}명 모두 고르기", IsChecked = ticking.All(s => chosen.Contains(s.Id)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 14, 0) };
+            all.Click += (_, _) => { if (all.IsChecked == true) chosen.UnionWith(ticking.Select(s => s.Id)); else chosen.ExceptWith(ticking.Select(s => s.Id)); List(); };
+            var put = new Button { Content = $"고른 {chosen.Count}명 넣기 ▾", IsEnabled = chosen.Count > 0 }; put.SetResourceReference(StyleProperty, "PrimaryButton");
+            put.Click += (_, _) =>
+            {
+                var round = results.Round; var picked = results.Students.Where(s => chosen.Contains(s.Id)).ToArray(); var byGrade = picked.GroupBy(s => s.Grade).ToArray();
+                var menu = new ContextMenu { PlacementTarget = put, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+                foreach (var act in round.Activities.Where(a => byGrade.All(g => Seats(a, g.Key) > 0)))
+                {
+                    var fits = Split(act) ? byGrade.All(g => SeatsLeft(results, act, g.Key) >= g.Count()) : SeatsLeft(results, act, byGrade[0].Key) >= picked.Length;
+                    var left = Split(act) && byGrade.Length > 1 ? string.Join(" · ", byGrade.Select(g => $"{g.Key}학년 {SeatsLeft(results, act, g.Key)}")) : SeatsLeft(results, act, byGrade[0].Key).ToString(CultureInfo.InvariantCulture);
+                    var item = new MenuItem { Header = fits ? $"{act.Name} · 남은 {left}자리" : $"{act.Name} · 자리 모자람(남은 {left})", IsEnabled = fits };
+                    item.Click += async (_, _) => await Run(async () =>
+                    {
+                        Draw(await api.Send<Results>(HttpMethod.Post, $"api/activities/rounds/{round.Id}/add-many", new { studentIds = picked.Select(s => s.Id).ToArray(), activity = act.Id }), true);
+                        chosen.Clear(); Say($"{picked.Length}명을 ‘{act.Name}’에 넣었습니다. 정원에 함께 셉니다.", false);
+                    }, "구글에 반영하는 중…");
+                    menu.Items.Add(item);
+                }
+                if (menu.Items.Count == 0) menu.Items.Add(new MenuItem { Header = "고른 학생 모두에게 열린 활동이 없습니다", IsEnabled = false });
+                menu.IsOpen = true;
+            };
+            bulk.Children.Add(all); bulk.Children.Add(put);
         }
         find.TextChanged += (_, _) => { search = find.Text; List(); };
         only.Click += (_, _) => { waitingOnly = only.IsChecked == true; List(); };
@@ -689,16 +795,42 @@ table{{width:100%;border-collapse:collapse;font-size:11.5pt}}th,td{{border:1px s
             var line = new Grid { Margin = new Thickness(0, 0, 0, 0) }; line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) }); line.ColumnDefinitions.Add(new ColumnDefinition()); line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var place = AdminUi.Label($"{s.Number}번", "Muted", 13); place.VerticalAlignment = VerticalAlignment.Center; line.Children.Add(place);
             var name = AdminUi.Label(s.Name, "Ink", 13, true); name.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(name, 1); line.Children.Add(name);
-            var drop = new Button { Content = "빼기", Padding = new Thickness(10, 3, 10, 3) }; AutomationProperties.SetName(drop, s.Name + " 명단에서 빼기"); Grid.SetColumn(drop, 2); line.Children.Add(drop);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal }; Grid.SetColumn(actions, 2); line.Children.Add(actions);
+            var edit = new Button { Content = "고치기", Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 6, 0) }; AutomationProperties.SetName(edit, s.Name + " 정보 고치기"); actions.Children.Add(edit);
+            var drop = new Button { Content = "빼기", Padding = new Thickness(10, 3, 10, 3) }; AutomationProperties.SetName(drop, s.Name + " 명단에서 빼기"); actions.Children.Add(drop);
             drop.Click += async (_, _) => await Run(async () =>
             {
                 if (Notice.Show(this, $"{s.Grade}학년 {s.ClassNo}반 {s.Number}번 {s.Name} 학생을 명단에서 뺄까요?\n\n받은 링크가 더 이상 열리지 않고, 받은 자리도 비워집니다.", "학생 빼기", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
                 await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, $"api/activities/students/{s.Id}/delete"); await Roster(); Say(s.Name + " 학생을 뺐습니다. 이미 보낸 신청에서도 이 학생 링크를 지우고 자리를 비웠습니다.", false);
             });
             var cell = new Border { Child = line, Padding = new Thickness(16, 8, 12, 8), BorderThickness = new Thickness(0, 0, 0, 1) }; cell.SetResourceReference(Border.BorderBrushProperty, "Line"); table.Children.Add(cell);
+            edit.Click += (_, _) => cell.Child = Editor(s, () => cell.Child = line);
         }
         var tableCard = AdminUi.Card(table, 0); tableCard.Margin = new Thickness(0, 4, 0, 12); body.Children.Add(tableCard);
         AddForm();
+    }
+    // One student's grade, class, number and name. Only a new grade reaches Google: it empties the seats the student took.
+    UIElement Editor(Student s, Action cancel)
+    {
+        var line = new WrapPanel();
+        TextBox Box(string label, double width, string text) { var box = new TextBox { Width = width, Text = text, Margin = new Thickness(0, 0, 8, 6), ToolTip = label }; AutomationProperties.SetName(box, label); return box; }
+        var grade = Box("학년", 52, s.Grade.ToString(CultureInfo.InvariantCulture)); var room = Box("반", 52, s.ClassNo.ToString(CultureInfo.InvariantCulture)); var number = Box("번호", 52, s.Number.ToString(CultureInfo.InvariantCulture)); var name = Box("이름", 140, s.Name);
+        foreach (var (box, unit) in new[] { (grade, "학년"), (room, "반"), (number, "번"), (name, "") }) { line.Children.Add(box); if (unit.Length > 0) { var u = AdminUi.Label(unit, "Muted", 13); u.Margin = new Thickness(-4, 6, 10, 0); line.Children.Add(u); } }
+        var save = new Button { Content = "저장", Margin = new Thickness(0, 0, 6, 6) }; save.SetResourceReference(StyleProperty, "PrimaryButton");
+        var back = new Button { Content = "취소", Margin = new Thickness(0, 0, 0, 6) }; back.Click += (_, _) => cancel();
+        save.Click += async (_, _) => await Run(async () =>
+        {
+            int Number(TextBox box) => int.TryParse(box.Text.Trim(), out var n) ? n : 0;
+            var to = Number(grade);
+            if (to != s.Grade && to is >= 1 and <= 3 && Notice.Show(this, $"{s.Name} 학생을 {s.Grade}학년에서 {to}학년으로 옮길까요?\n\n이미 받은 특별활동 자리는 모두 비워집니다. 새 학년 신청에 들어가면 ‘신청 · 결과’의 ‘링크 목록 저장’으로 새 링크를 받아 전해 주세요.", "학년 바꾸기", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            var answer = await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, $"api/activities/students/{s.Id}", new { grade = to, classNo = Number(room), number = Number(number), name = name.Text });
+            rosterGrade = to; rosterClass = Number(room); await Roster();
+            Say(answer.GetProperty("gradeChanged").GetBoolean()
+                ? $"{name.Text.Trim()} 학생을 {to}학년으로 옮기고 받은 자리를 비웠습니다. 새 링크는 ‘링크 목록 저장’으로 받아 전해 주세요."
+                : $"{name.Text.Trim()} 학생 정보를 고쳤습니다. 구글에는 이름·반·번호를 보내지 않아 따로 할 일이 없고, 이미 보낸 링크도 그대로 열립니다.", false);
+        }, "고치는 중…");
+        line.Children.Add(save); line.Children.Add(back);
+        return line;
     }
     void AddForm()
     {
@@ -795,6 +927,18 @@ table{{width:100%;border-collapse:collapse;font-size:11.5pt}}th,td{{border:1px s
             var result = await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, "api/activities/connect", new { url = url.Text });
             await Connect(); Say(result.GetProperty("scriptCurrent").GetBoolean() ? "연결되었습니다. 이제 ‘신청 · 결과’에서 신청을 만들 수 있습니다." : "연결은 되었지만 붙여넣은 코드가 옛 버전입니다. 코드를 다시 복사해 붙여넣고 ‘배포 → 배포 관리 → 새 버전’으로 다시 배포하세요.", !result.GetProperty("scriptCurrent").GetBoolean());
         }, "구글 스크립트에 연결하는 중…");
+        if (setup.Connected)
+        {
+            var key = Step(5, "열쇠 바꾸기 · 필요할 때만", "복사해 둔 코드나 신청용 구글 계정이 다른 사람 손에 들어갔다고 의심되면 열쇠를 바꾸세요. 바꾸면 2번처럼 새 코드를 붙여넣고 ‘배포 → 배포 관리 → 수정 → 새 버전’으로 배포한 뒤 4번 ‘연결 확인’을 누를 때까지 결과 가져오기·넣기·빼기가 멈춥니다. 학생 신청 화면은 그대로 열립니다.");
+            var rotate = new Button { Content = "열쇠 바꾸기", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 10, 0, 0) }; rotate.SetResourceReference(StyleProperty, "DangerButton");
+            rotate.Click += async (_, _) => await Run(async () =>
+            {
+                if (Notice.Show(this, "구글 연결 열쇠를 바꿀까요?\n\n바꾼 뒤에는 ‘코드 복사’로 새 코드를 구글 스크립트에 붙여넣고 새 버전으로 배포한 다음 ‘연결 확인’을 눌러야 다시 연결됩니다. 그 전까지 학생은 신청할 수 있지만 교무톡에서 결과를 가져오거나 학생을 넣고 뺄 수 없습니다.", "열쇠 바꾸기", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                await api.Send<System.Text.Json.JsonElement>(HttpMethod.Post, "api/activities/secret");
+                await Connect(); Say("열쇠를 바꿨습니다. 2번 ‘코드 복사’로 새 코드를 붙여넣고 새 버전으로 배포한 뒤 4번 ‘연결 확인’을 누르세요.", false);
+            });
+            key.Children.Add(rotate);
+        }
         var after = AdminUi.Label("교무톡이 업데이트되어 코드가 바뀌면 ‘스크립트 다시 붙여넣기 필요’가 표시됩니다. 그때는 2번처럼 코드를 다시 붙여넣고 ‘배포 → 배포 관리 → 수정 → 새 버전’으로 배포하면 주소는 그대로입니다.", "Faint", 12);
         after.Margin = new Thickness(0, 6, 0, 0); steps.Children.Add(after);
     }

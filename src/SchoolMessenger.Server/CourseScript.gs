@@ -147,16 +147,22 @@ function remove_(id) {
 }
 // The duty teacher puts a student in or takes them out at any time, even when the student's limit is reached;
 // a seat taken this way counts like any other, so it cannot go past the activity's seats.
+// One student, or several (tokens) put into the same activity: all of them or none, so a short count changes nothing.
 function teacher_(body) {
   var round = read_('r:' + body.round); if (!round) return { error: '구글에 없는 신청입니다. ‘링크 다시 보내기’를 누르세요.' };
-  if (!valid_(body.token)) return { error: '학생 링크가 잘못되었습니다.' };
-  var key = shard_(round, body.token), shard = JSON.parse(props_().getProperty(key) || '{}'), me = shard[body.token];
-  if (!me) return { error: '이 학생이 구글에 없습니다. ‘링크 다시 보내기’를 누른 뒤 다시 하세요.' };
-  var counts = JSON.parse(props_().getProperty('n:' + round.id) || '{}');
-  var error = apply_(round, counts, me, body.act, body.action === 'add', Date.now(), true);
-  if (error === 'full') return { error: '남은 자리가 없습니다. ‘수정’에서 정원을 늘린 뒤 넣으세요.' };
-  if (error === 'gone') return { error: '이 학생 학년에는 없는 활동입니다.' };
-  var values = {}; values[key] = shard; values['n:' + round.id] = counts; write_(values);
+  var tokens = Array.isArray(body.tokens) ? body.tokens : [body.token];
+  if (!tokens.length || tokens.length > 500 || !tokens.every(valid_)) return { error: '학생 링크가 잘못되었습니다.' };
+  var counts = JSON.parse(props_().getProperty('n:' + round.id) || '{}'), values = {}, at = Date.now();
+  for (var i = 0; i < tokens.length; i++) {
+    var key = shard_(round, tokens[i]);
+    if (!values[key]) values[key] = JSON.parse(props_().getProperty(key) || '{}');
+    var me = values[key][tokens[i]];
+    if (!me) return { error: '구글에 없는 학생이 있습니다. ‘링크 다시 보내기’를 누른 뒤 다시 하세요.' };
+    var error = apply_(round, counts, me, body.act, body.action === 'add', at, true);
+    if (error === 'full') return { error: tokens.length > 1 ? '남은 자리가 고른 학생 수보다 적습니다. ‘수정’에서 정원을 늘리거나 학생을 덜 고르세요.' : '남은 자리가 없습니다. ‘수정’에서 정원을 늘린 뒤 넣으세요.' };
+    if (error === 'gone') return { error: '이 학생 학년에는 없는 활동입니다.' };
+  }
+  values['n:' + round.id] = counts; write_(values);
   return { ok: true };
 }
 

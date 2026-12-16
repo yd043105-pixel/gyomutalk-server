@@ -1,9 +1,11 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.Sqlite;
 using SchoolMessenger.Shared;
 
@@ -26,6 +28,13 @@ public static class CourseSelection
     record Seat(string? StudentId, string? Activity);
     record Connection(string? Url);
     record Paste(string? Text);
+    record Many(string[]? StudentIds, string? Activity);
+    record Unlock(string? Password);
+    // The window asks for the teacher's own password again, so a teacher PC left signed in cannot be used by someone passing by.
+    // An unlock lasts while the sign-in is in use and ends after ten idle minutes; it lives in memory, so a restart asks again.
+    static readonly ConcurrentDictionary<string, long> Unlocked = new();
+    const long IdleLimit = 600_000;
+    static string Sid(HttpContext c) => c.User.FindFirstValue("sid") ?? User(c);
     sealed class CourseException(string message, int status = 400) : Exception(message) { public int Status { get; } = status; }
     static readonly HttpClient Google = new() { Timeout = TimeSpan.FromSeconds(90) };
     static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
@@ -57,7 +66,7 @@ public static class CourseSelection
         return c.ExecuteScalar() is not null;
     }
 
-    public static void Map(RouteGroupBuilder api, Store store, DeploymentReview review, IConfiguration config, IWebHostEnvironment environment)
+    public static void Map(RouteGroupBuilder api, Store store, DeploymentReview review, IConfiguration config, IWebHostEnvironment environment, PasswordHasher<User> hasher)
     {
         bool Enabled() => store.Query("SELECT 1 FROM SchoolFeatures WHERE Name='courses' AND Enabled=0", r => 1).Count == 0;
         // Every route below checks the duty and the switch first and turns its own refusals into a readable answer.
@@ -67,6 +76,13 @@ public static class CourseSelection
             {
                 using (var db = store.Open()) if (!Manager(db, null, User(c))) return Results.Json(new { error = "특별활동 신청 담당 권한이 필요합니다. 관리자에게 요청하세요." }, statusCode: 403);
                 if (!Enabled()) return Results.Json(new { error = "관리자가 특별활동 신청 기능을 꺼 두었습니다." }, statusCode: 403);
+                var sid = Sid(c); var now = Maintenance.Now;
+                if (!Unlocked.TryGetValue(sid, out var last) || now - last > IdleLimit)
+                {
+                    Unlocked.TryRemove(sid, out _);
+                    return Results.Json(new { error = "10분 넘게 쓰지 않아 잠갔습니다. 교무톡 비밀번호를 다시 넣으세요.", locked = true }, statusCode: 423);
+                }
+                Unlocked[sid] = now;
                 var value = await action();
                 return value is IResult result ? result : Results.Ok(value ?? new { ok = true });
             }
@@ -76,6 +92,25 @@ public static class CourseSelection
         // A handler taking only HttpContext would be read as a plain RequestDelegate and its result dropped, hence the unused token.
         // The routes are new (activities, not courses), so a program from before the change hides the menu instead of misreading answers.
         api.MapGet("/activities/access", (HttpContext c) => { using var db = store.Open(); return Results.Ok(new { manager = Manager(db, null, User(c)) && Enabled() }); });
+        // The teacher's own 교무톡 password opens the window: a forgotten one is reset in the administrator program like any other.
+        api.MapPost("/activities/unlock", (Unlock request, HttpContext c) =>
+        {
+            var user = store.GetUser(User(c));
+            if (user is null || !user.Active) return Results.Json(new { error = "다시 로그인하세요." }, statusCode: 401);
+            if (user.LockedUntil > Maintenance.Now) return Results.Json(new { error = "비밀번호를 여러 번 틀려 15분 동안 잠겼습니다. 잠시 뒤 다시 하거나, 잊었으면 관리자에게 ‘계정 초기화’를 요청하세요." }, statusCode: 429);
+            if (string.IsNullOrEmpty(request.Password) || request.Password.Length > 256 || hasher.VerifyHashedPassword(user, user.PasswordHash, request.Password) == PasswordVerificationResult.Failed)
+            {
+                // Wrong guesses count with the sign-in ones, so five in a row stop both for 15 minutes.
+                store.Execute("UPDATE Users SET FailedAttempts=CASE WHEN LockedUntil>0 THEN 1 ELSE FailedAttempts+1 END, LockedUntil=CASE WHEN LockedUntil=0 AND FailedAttempts+1>=5 THEN $until ELSE 0 END WHERE Id=$id",
+                    ("$until", Maintenance.Now + 900_000), ("$id", user.Id));
+                Audit(store, c, "activity.unlock.failed", user.Id);
+                return Results.Json(new { error = "비밀번호가 맞지 않습니다. 교무톡에 로그인할 때 쓰는 비밀번호입니다." }, statusCode: 400);
+            }
+            store.Execute("UPDATE Users SET FailedAttempts=0,LockedUntil=0 WHERE Id=$id", ("$id", user.Id));
+            Unlocked[Sid(c)] = Maintenance.Now; Audit(store, c, "activity.unlock", user.Id);
+            return Results.Ok(new { ok = true });
+        }).RequireRateLimiting("credentials");
+        api.MapPost("/activities/lock", (HttpContext c) => { Unlocked.TryRemove(Sid(c), out _); return Results.Ok(new { ok = true }); });
         api.MapGet("/activities/setup", (HttpContext c, CancellationToken _) => Guard(c, () =>
         {
             var (url, _, version) = Settings(store);
@@ -83,6 +118,13 @@ public static class CourseSelection
             return Task.FromResult<object?>(new { connected = url.Length > 0, scriptUrl = url, scriptCurrent = version == ScriptVersion, grades });
         }));
         api.MapGet("/activities/script", (HttpContext c, CancellationToken _) => Guard(c, () => Task.FromResult<object?>(new { code = Script(Settings(store).Secret), version = ScriptVersion })));
+        // A new key for when the old one may have leaked: Google refuses the server until the new code is pasted and deployed.
+        api.MapPost("/activities/secret", (HttpContext c, CancellationToken _) => Guard(c, () =>
+        {
+            store.Execute("UPDATE CourseSettings SET Secret=$secret,ScriptVersion=0 WHERE Id=1", ("$secret", Random64(32)));
+            Audit(store, c, "activity.secret", "google");
+            return Task.FromResult<object?>(new { ok = true });
+        }));
         api.MapPost("/activities/connect", (Connection request, HttpContext c) => Guard(c, async () =>
         {
             var url = (request.Url ?? "").Trim();
@@ -151,6 +193,31 @@ public static class CourseSelection
             await Resync(store, review, [row.Grade]);
             return null;
         }));
+        // Class, number and name live only here and in the student's own link, so they change without Google. A new grade
+        // drops the student's seats (Google keeps a seat only for the grade it was taken in) and is sent to Google again.
+        api.MapPost("/activities/students/{id}", (string id, StudentRow request, HttpContext c) => Guard(c, async () =>
+        {
+            var row = request with { Name = (request.Name ?? "").Trim() };
+            if (!Valid(row)) throw new CourseException("학년(1~3)·반·번호·이름을 확인하세요.");
+            var old = store.Query("SELECT Grade FROM CourseStudents WHERE Id=$id", r => r.GetInt32(0), ("$id", id));
+            if (old.Count == 0) throw new CourseException("이미 지워진 학생입니다. 화면을 새로 고치세요.", 404);
+            using (var db = store.Open())
+            {
+                using var tx = db.BeginTransaction(deferred: false);
+                try { using var u = Store.Command(db, "UPDATE CourseStudents SET Grade=$g,ClassNo=$c,Number=$n,Name=$name WHERE Id=$id", tx, ("$g", row.Grade), ("$c", row.ClassNo), ("$n", row.Number), ("$name", row.Name), ("$id", id)); u.ExecuteNonQuery(); }
+                catch (SqliteException e) when (e.SqliteErrorCode == 19) { throw new CourseException($"{row.Grade}학년 {row.ClassNo}반 {row.Number}번 학생이 이미 있습니다.", 409); }
+                if (old[0] != row.Grade)
+                {
+                    using (var p = Store.Command(db, "DELETE FROM ActivityPicks WHERE StudentId=$id", tx, ("$id", id))) p.ExecuteNonQuery();
+                    // A link stays only in rounds open to the new grade too; the rest stop working once Google gets the new list.
+                    foreach (var round in Rounds(store).Where(r => !r.Grades.Contains(row.Grade)))
+                        using (var l = Store.Command(db, "DELETE FROM ActivityLinks WHERE StudentId=$id AND RoundId=$r", tx, ("$id", id), ("$r", round.Id))) l.ExecuteNonQuery();
+                }
+                StaffAccounts.Audit(db, tx, User(c), "activity.student.edit", $"{row.Grade}-{row.ClassNo}-{row.Number}"); tx.Commit();
+            }
+            if (old[0] != row.Grade) await Resync(store, review, [old[0], row.Grade]);
+            return new { ok = true, gradeChanged = old[0] != row.Grade };
+        }));
         api.MapPost("/activities/students/{id}/delete", (string id, HttpContext c) => Guard(c, async () =>
         {
             var grade = store.Query("SELECT Grade FROM CourseStudents WHERE Id=$id", r => r.GetInt32(0), ("$id", id));
@@ -187,6 +254,21 @@ public static class CourseSelection
         api.MapGet("/activities/rounds/{id}/results", (string id, HttpContext c) => Guard(c, () => Task.FromResult<object?>(Summary(store, id))));
         // The duty teacher puts a student in (a returning member, a special case) or takes one out; the seat counts like any other.
         api.MapPost("/activities/rounds/{id}/add", (string id, Seat request, HttpContext c) => Guard(c, () => Teacher(store, review, c, id, request, true)));
+        // Several students not yet signed up go into one activity at once; all of them or none, so seats never half fill.
+        api.MapPost("/activities/rounds/{id}/add-many", (string id, Many request, HttpContext c) => Guard(c, async () =>
+        {
+            var round = Round(store, id);
+            if (round.PublishedAt is null) throw new CourseException("먼저 ‘학생 링크 만들기’를 누르세요.");
+            var ids = (request.StudentIds ?? []).Distinct().ToArray();
+            if (ids.Length is 0 or > 500) throw new CourseException("넣을 학생을 1~500명 고르세요.");
+            if (round.Activities.All(a => a.Id != request.Activity)) throw new CourseException("없는 활동입니다. 화면을 새로 고치세요.", 404);
+            var tokens = store.Query("SELECT StudentId,Token FROM ActivityLinks WHERE RoundId=$r", r => (Student: r.GetString(0), Token: r.GetString(1)), ("$r", id)).ToDictionary(t => t.Student, t => t.Token);
+            if (ids.Any(s => !tokens.ContainsKey(s))) throw new CourseException("이 신청에 링크가 없는 학생이 있습니다. ‘링크 다시 보내기’를 누른 뒤 다시 하세요.");
+            await Call(store, review, new { action = "add", round = id, tokens = ids.Select(s => tokens[s]).ToArray(), act = request.Activity });
+            await Pull(store, review, id);
+            Audit(store, c, "activity.seat.add-many", $"{id}:{ids.Length}");
+            return Summary(store, id);
+        }));
         api.MapPost("/activities/rounds/{id}/drop", (string id, Seat request, HttpContext c) => Guard(c, () => Teacher(store, review, c, id, request, false)));
         // 폐강: the activity leaves the round with every seat in it, so its students can pick another before the deadline.
         api.MapPost("/activities/rounds/{id}/cancel", (string id, Seat request, HttpContext c) => Guard(c, async () =>

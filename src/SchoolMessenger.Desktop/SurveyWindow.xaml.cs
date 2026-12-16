@@ -261,6 +261,16 @@ public partial class SurveyWindow : Window, IUnsaved
     {
         if (current is null) return;
         var id = current.Id; var result = await Results(id); if (current?.Id != id) return;
+        // Who has not answered yet, on a named survey; a server older than this list shows no 미응답 group.
+        string[]? pending = null;
+        if (!result.Anonymous) try { pending = await main.Api!.Get<string[]>($"api/surveys/{id}/pending"); } catch (Exception error) when (error is not OperationCanceledException) { }
+        if (current?.Id != id) return;
+        ShowResults(result, pending);
+    }
+    internal void ShowResults(SurveyResults result, string[]? pending)
+    {
+        if (current is null) return;
+        var id = current.Id;
         ResultsPanel.Children.Clear();
         var item = surveys.FirstOrDefault(s => s.Id == id);
         ResultTitle.Text = current.Title; CloseButton.Visibility = current.Closed ? Visibility.Collapsed : Visibility.Visible;
@@ -279,11 +289,35 @@ public partial class SurveyWindow : Window, IUnsaved
             if (count > 0) { var fill = new Border { CornerRadius = new CornerRadius(4) }; fill.SetResourceReference(Border.BackgroundProperty, "Blue"); track.Children.Add(fill); }
             row.Children.Add(track); block.Children.Add(row);
         }
+        // Who chose what, one group at a time (전체, each choice, 미응답), so a long list reads by group.
+        void Groups(StackPanel card, SurveyQuestion q, int index)
+        {
+            var chips = new WrapPanel { Margin = new Thickness(0, 10, 0, 2) }; var names = new StackPanel(); card.Children.Add(chips); card.Children.Add(names);
+            var groups = new List<(string Label, string[] Lines)> { ($"전체 {result.Responses.Length}", result.Responses.Select(r => $"{r.Name} · {r.Department}: {r.Answers[index]}").ToArray()) };
+            groups.AddRange(q.Options.Select(o => { var who = result.Responses.Where(r => r.Answers[index] == o).ToArray(); return ($"{o} {who.Length}", who.Select(r => $"{r.Name} · {r.Department}").ToArray()); }));
+            if (pending is not null) groups.Add(($"미응답 {pending.Length}", pending.Select(p => people.FirstOrDefault(x => x.Id == p) is { } person ? $"{person.Name} · {person.Department}" : "목록에 없는 교직원").ToArray()));
+            var buttons = new List<Button>();
+            void Pick(int g)
+            {
+                for (var k = 0; k < buttons.Count; k++) PaintChip(buttons[k], k == g);
+                names.Children.Clear();
+                foreach (var text in groups[g].Lines) { var line = AdminUi.Label(text, "Ink", 13); line.Margin = new Thickness(0, 4, 0, 4); names.Children.Add(line); }
+                if (groups[g].Lines.Length == 0) { var none = AdminUi.Label(g == 0 ? "아직 응답이 없습니다." : "해당하는 사람이 없습니다.", "Faint", 12); none.Margin = new Thickness(0, 4, 0, 4); names.Children.Add(none); }
+            }
+            for (var g = 0; g < groups.Count; g++)
+            {
+                var k = g; var chip = new Button { Content = new TextBlock { Text = groups[g].Label, MaxWidth = 280, TextTrimming = TextTrimming.CharacterEllipsis }, Margin = new Thickness(0, 0, 6, 6), ToolTip = groups[g].Label };
+                chip.SetResourceReference(StyleProperty, "FilterButton"); System.Windows.Automation.AutomationProperties.SetName(chip, groups[g].Label);
+                chip.Click += (_, _) => Pick(k); buttons.Add(chip); chips.Children.Add(chip);
+            }
+            Pick(0);
+        }
         for (var i = 0; i < result.Questions.Length; i++)
         {
             var q = result.Questions[i]; block = new StackPanel(); var card = AdminUi.Card(block, 16); card.Margin = new Thickness(0, 0, 0, 12); ResultsPanel.Children.Add(card);
             Line($"{i + 1}. {q.Text}", true);
             if (q.Kind == "choice") foreach (var (option, count) in q.Options.Select(o => (o, result.Responses.Count(r => r.Answers[i] == o))).OrderByDescending(x => x.Item2)) Bar(option, count, result.Responses.Length);
+            if (q.Kind == "choice" && !result.Anonymous) { Groups(block, q, i); continue; }
             // Names only ever appear on a named survey; the choice of an anonymous survey is the bar above.
             var written = result.Responses.Where(r => r.Answers[i].Length > 0 && !(result.Anonymous && q.Kind == "choice")).ToArray();
             foreach (var response in written) Line(result.Anonymous ? "· " + response.Answers[i] : $"{response.Name} · {response.Department}: {response.Answers[i]}");
@@ -294,6 +328,11 @@ public partial class SurveyWindow : Window, IUnsaved
     {
         if (current is null || Notice.Show(this, "설문을 종료하면 응답을 받거나 수정할 수 없습니다. 종료하시겠습니까?", "설문 종료", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         await Run(async () => { await main.Api!.Send<JsonElement>(HttpMethod.Post, $"api/surveys/{current.Id}/close"); await ShowSurvey(current.Id); await Reload(); });
+    }
+    static void PaintChip(Button chip, bool on)
+    {
+        if (on) { chip.SetResourceReference(BackgroundProperty, "Pale"); chip.SetResourceReference(ForegroundProperty, "Blue"); chip.SetResourceReference(BorderBrushProperty, "Blue"); }
+        else { chip.ClearValue(BackgroundProperty); chip.ClearValue(ForegroundProperty); chip.ClearValue(BorderBrushProperty); }
     }
     public static string Csv(SurveyResults results)
     {

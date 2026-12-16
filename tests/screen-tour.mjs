@@ -108,6 +108,7 @@ try{
   // 특별활동 신청: 1·2학년 6개 반씩 336명, 동아리 14개, 280명쯤 신청해 몇 활동은 다 참. The administrator holds the duty so the tour reaches it.
   await seed('courses',async()=>{
     await admin.request('admin/office/permissions','POST',{userId:admin.user.id,calendarManager:true,roomManager:true,courseManager:true});
+    await admin.request('activities/unlock','POST',{password});
     scriptHost.load((await admin.request('activities/script')).code);await admin.request('activities/connect','POST',{url:scriptHost.url});
     const family='김이박최정강조윤장임한오서신권황안송류홍',given=['가온','나래','다온','라엘','마루','바다','사랑','아라','자람','하늘','도윤','서아','이안','지우','하람','연우','시온','유나','주원','태오','예린','건우','수아','민재','채원','도하','윤슬','로운'];
     const students=[];for(const g of [1,2])for(let c=1;c<=6;c++)for(let n=1;n<=28;n++)students.push({grade:g,classNo:c,number:n,name:family[(g*5+c*7+n)%family.length]+given[(n+c+g)%given.length]});

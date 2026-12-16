@@ -357,6 +357,25 @@ public partial class MainWindow
         var formula = result with { Responses = [result.Responses[0] with { Answers = ["=1+1", "쉼표, 줄바꿈\n검증"] }] };
         if (!SurveyWindow.Csv(formula).Contains("'=1+1")) throw new InvalidOperationException("CSV 수식 차단 실패");
         survey.Tabs.SelectedIndex = 0; await Task.Delay(50); SavePreview(survey, Path.Combine(directory, "survey-preview.png")); survey.Tabs.SelectedIndex = 1; await Task.Delay(50); SavePreview(survey, Path.Combine(directory, "survey-results-preview.png"));
+        // Forty people answered: the mouse wheel over a name moves the results down to the end, and each choice and 미응답 shows its own people.
+        var restore = (survey.Width, survey.Height); survey.Width = survey.MinWidth; survey.Height = survey.MinHeight;
+        var many = result with { Responses = Enumerable.Range(1, 40).Select(n => new SurveyResponse("r" + n, $"가상교사{n:00}", "가상부서", [n % 3 == 0 ? "16시" : "15시", ""], 0)).ToArray() };
+        survey.ShowResults(many, [people[0].Id, "x-unknown"]); survey.UpdateLayout();
+        DependencyObject up = survey.ResultsPanel; while (up is not ScrollViewer and not null) up = VisualTreeHelper.GetParent(up);
+        var scroller = up as ScrollViewer ?? throw new InvalidOperationException("설문 결과 스크롤 없음");
+        if (scroller.ScrollableHeight <= 0) throw new InvalidOperationException("설문 결과가 길어도 스크롤되지 않음");
+        var aName = Descendants<TextBlock>(survey.ResultsPanel).First(t => t.Text.StartsWith("가상교사05"));
+        for (var turn = 0; turn < 60 && scroller.VerticalOffset < scroller.ScrollableHeight; turn++) { aName.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, -120) { RoutedEvent = UIElement.MouseWheelEvent }); survey.UpdateLayout(); }
+        if (scroller.VerticalOffset < scroller.ScrollableHeight) throw new InvalidOperationException("마우스 휠로 설문 결과 끝까지 내려가지 않음");
+        Button Chip(string name) => Descendants<Button>(survey.ResultsPanel).FirstOrDefault(b => System.Windows.Automation.AutomationProperties.GetName(b) == name) ?? throw new InvalidOperationException("설문 결과 칸 없음: " + name);
+        Chip("16시 13").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); survey.UpdateLayout();
+        var shown = Descendants<TextBlock>(survey.ResultsPanel).Where(t => t.Text.StartsWith("가상교사")).ToArray();
+        if (shown.Length != 13 || shown.Any(t => t.Text.Contains(':'))) throw new InvalidOperationException("선택지별 응답자 보기 실패");
+        Chip("미응답 2").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); survey.UpdateLayout();
+        if (!Descendants<TextBlock>(survey.ResultsPanel).Any(t => t.Text == $"{people[0].Name} · {people[0].Department}") || !Descendants<TextBlock>(survey.ResultsPanel).Any(t => t.Text == "목록에 없는 교직원")) throw new InvalidOperationException("미응답자 보기 실패");
+        scroller.ScrollToTop(); Chip("16시 13").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); survey.UpdateLayout();
+        await Task.Delay(50); SavePreview(survey, Path.Combine(directory, "survey-results-groups-preview.png"));
+        survey.Width = restore.Width; survey.Height = restore.Height;
         survey.TitleBox.Text = "익명 만족도 조사"; survey.AnonymousBox.IsChecked = true; survey.ResetQuestionsForVerification(); survey.QuestionsPanel.Children.Clear();
         survey.AddQuestion("만족도", "choice", ["좋음", "보통"]); survey.AddQuestion("의견", "text");
         survey.NewSurveyForVerification(); await Task.Delay(50); SavePreview(survey, Path.Combine(directory, "survey-new-preview.png"));
