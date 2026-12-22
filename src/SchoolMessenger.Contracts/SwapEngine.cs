@@ -15,7 +15,8 @@ public sealed record TimetableSwapData(
     string UserId, string? UniqueName, bool Manager, string[]? KeptSubjects = null);
 public sealed record TimetableSwapDataRequest(string[]? Dependencies);
 // 교체 도우미's answer: whole requests that empty the periods, best first, or why none can be looked for.
-public sealed record TimetableSuggestResult(TimetableSuggestion[] Plans, string? Problem = null);
+// Complete: every way within the rules was looked at (or ruled out as no better), so the first plan moves the fewest lessons.
+public sealed record TimetableSuggestResult(TimetableSuggestion[] Plans, string? Problem = null, bool Complete = true);
 
 // The rules of a lesson trade and the search for trades, shared by the server, Windows and the Mac so that the board, the
 // helper and the server's check never disagree. A trade swaps two lessons of one class; bundled lessons move together; no
@@ -24,6 +25,19 @@ public sealed record TimetableSuggestResult(TimetableSuggestion[] Plans, string?
 public sealed class SwapEngine
 {
     public const int MostExchanges = 30, MostPerTrade = 12;
+    // 교체 도우미 looks this long at most; easy cases end in under a second.
+    public const long DefaultBudgetMs = 10_000;
+    // How far 교체 도우미 looks, in days either side of the day to empty: that day alone first, as schools want it, and further
+    // only when the teacher asks after nothing was found.
+    public static readonly int[] HelperReach = [0, 7, 14];
+    public static string ReachName(int days) => days == 0 ? "같은 날" : $"앞뒤 {days}일";
+    // The school days within reach of a day: with lessons, not past, and in the weeks the school lets lessons trade across.
+    public string[] Reach(string date, int days) => lessons.Keys.Select(p => p.Date).Distinct()
+        .Where(d => dates.Contains(d) && string.CompareOrdinal(d, today) >= 0 && Math.Abs(Day(d) - Day(date)) <= days &&
+            Math.Abs(Calendar(d).Week - Calendar(date).Week) <= Data.SwapWeeks).Order(StringComparer.Ordinal).ToArray();
+    // The next wider reach that adds a day to look at, or null.
+    public int? WiderReach(string date, int days) =>
+        HelperReach.Where(d => d > days && Reach(date, d).Length > Reach(date, days).Length).Select(d => (int?)d).FirstOrDefault();
     public TimetableSwapData Data { get; }
     readonly Dictionary<TimetablePosition, TimetableSlot> lessons;
     readonly TimetableBundle[] bundles;
@@ -313,6 +327,119 @@ public sealed class SwapEngine
             }
         }
     }
+    // 교체 도우미's search for the fewest other teachers' lessons moved. First it looks for requests that move at most a ceiling of
+    // them, starting from what must move anyway and raising the ceiling only as far as the next cheapest branch, so the first
+    // requests found move the fewest there are (ties: fewer teachers, then nearer); then it raises the ceiling for alternatives.
+    // When the minimum is large (whole bundles move) that is slow, so after part of the time it hunts instead: cheapest trades
+    // first, each request found becoming the mark the rest must beat. That one is proven the fewest when it reaches the ceiling
+    // the first part got to, or when the hunt looks at everything. A branch is cut when the lessons it moved plus those it still
+    // has to move are over the mark.
+    sealed class Best(SwapEngine engine, Func<HashSet<TimetablePosition>, (List<TimetablePosition> Todo, bool Dead)> problems,
+        Func<TimetablePosition, TimetablePosition, bool> allowed, Func<TimetableSlot, bool> owns, int keep, long budgetMs)
+    {
+        public readonly List<(TimetableExchange[][] Made, int Moved, int Teachers, int Cost)> Kept = [];
+        // Proven: the first request kept moves the fewest there are; Exhausted: nothing more lies within the rules and the depth.
+        public bool Proven { get; private set; }
+        public bool Exhausted { get; private set; }
+        readonly HashSet<string> seen = [];
+        readonly Stopwatch watch = Stopwatch.StartNew();
+        // The other teachers' lessons the trades so far move, as they were before.
+        readonly List<TimetableSlot> moved = [];
+        int ceiling, next; bool hunting; long until;
+        bool OutOfTime => watch.ElapsedMilliseconds > until;
+        // Hunting, a branch must beat the best found; otherwise it may reach the ceiling.
+        bool Over(int floor) => hunting ? Kept.Count > 0 && floor >= Kept[0].Moved : floor > ceiling;
+        public void Run(HashSet<TimetablePosition> used, int count, int deepest)
+        {
+            var (todo, dead) = problems(used);
+            if (dead) { Exhausted = true; return; }
+            ceiling = Lower(todo, used); until = budgetMs * 2 / 5;
+            while (!OutOfTime)
+            {
+                next = int.MaxValue; var before = Kept.Count;
+                Walk(used, count, [], deepest);
+                // Found at this ceiling with every cheaper one looked at: the fewest there is.
+                if (before == 0 && Kept.Count > 0) Proven = true;
+                if (OutOfTime) break;
+                if (next == int.MaxValue) { Exhausted = true; if (Kept.Count > 0) Proven = true; return; }
+                if (Kept.Count >= keep) return;
+                ceiling = next;
+            }
+            if (Proven) return;
+            // Nothing moves fewer than the ceiling reached: a request found at it is the fewest.
+            hunting = true; until = budgetMs;
+            Walk(used, count, [], deepest);
+            if (!OutOfTime) Exhausted = true;
+            if (Kept.Count > 0 && (Exhausted || Kept[0].Moved <= ceiling)) Proven = true;
+        }
+        // Lessons still to move that are other teachers', or bundled with the teacher's own, each moving at least once; and one
+        // more for a teacher's own lesson whose every possible partner is another teacher's lesson not already counted.
+        int Lower(List<TimetablePosition> todo, HashSet<TimetablePosition> used)
+        {
+            var must = new HashSet<TimetablePosition>();
+            foreach (var p in todo)
+                foreach (var q in engine.Group(p))
+                    if (!used.Contains(q) && engine.lessons.TryGetValue(q, out var lesson) && !owns(lesson)) must.Add(q);
+            var more = 0;
+            foreach (var p in todo)
+                if (engine.lessons.TryGetValue(p, out var lesson) && owns(lesson) && engine.Group(p).Length == 1)
+                {
+                    var partners = engine.Partners(p, used).Where(t => allowed(p, t)).ToArray();
+                    if (partners.Length > 0 && partners.All(t => !must.Contains(t) && !owns(engine.lessons[t]))) more++;
+                }
+            return must.Count + more;
+        }
+        static TimetableSlot[] Moved(Step step, Func<TimetableSlot, bool> owns) => step.Changes.GroupBy(c => c.Position).Select(g => g.First().Before).Where(l => !owns(l)).ToArray();
+        void Walk(HashSet<TimetablePosition> used, int count, List<TimetableExchange[]> made, int depth)
+        {
+            if (OutOfTime) return;
+            var (todo, dead) = problems(used);
+            if (dead) return;
+            if (todo.Count == 0) { if (made.Count > 0) Keep(made); return; }
+            if (made.Count >= depth) return;
+            var floor = moved.Count + Lower(todo, used);
+            if (Over(floor)) { next = Math.Min(next, floor); return; }
+            var at = todo.Select(p => (Position: p, Room: engine.Partners(p, used).Count(t => allowed(p, t)))).OrderBy(x => x.Room).First().Position;
+            // Every trade is tried once for its price (lessons it moves and lessons it leaves to move), then taken cheapest first.
+            var priced = new List<(TimetablePosition Target, int Price, int Order)>();
+            var order = 0;
+            foreach (var target in engine.Partners(at, used).Where(t => allowed(at, t))
+                         .OrderBy(t => t.Date == at.Date ? 0 : engine.Calendar(t.Date).Week == engine.Calendar(at.Date).Week ? 1 : 2)
+                         .ThenBy(t => Math.Abs(engine.Calendar(t.Date).Day - engine.Calendar(at.Date).Day)).ThenBy(t => t.Period).ToArray())
+            {
+                if (OutOfTime) return;
+                if (engine.Trade(at, target, used, count) is not { } trade) continue;
+                foreach (var p in trade.Ends) used.Add(p);
+                var (left, stuck) = problems(used);
+                var price = stuck ? -1 : Moved(trade.Step, owns).Length + Lower(left, used);
+                foreach (var p in trade.Ends) used.Remove(p);
+                engine.Undo(trade.Step);
+                if (price >= 0) priced.Add((target, price, order++));
+            }
+            foreach (var (target, price, _) in priced.OrderBy(x => x.Price).ThenBy(x => x.Order))
+            {
+                if (OutOfTime) return;
+                if (Over(moved.Count + price)) { next = Math.Min(next, moved.Count + price); break; }
+                if (engine.Trade(at, target, used, count) is not { } trade) continue;
+                var adds = Moved(trade.Step, owns);
+                foreach (var p in trade.Ends) used.Add(p);
+                moved.AddRange(adds); made.Add(trade.Exchanges);
+                Walk(used, count + trade.Exchanges.Length, made, depth);
+                made.RemoveAt(made.Count - 1); moved.RemoveRange(moved.Count - adds.Length, adds.Length);
+                foreach (var p in trade.Ends) used.Remove(p);
+                engine.Undo(trade.Step);
+            }
+        }
+        void Keep(List<TimetableExchange[]> made)
+        {
+            var key = string.Join("|", made.SelectMany(m => m).Select(e => $"{e.First.Date}{e.First.ClassId}{e.First.Period}-{e.Second.Date}{e.Second.Period}").Order(StringComparer.Ordinal));
+            if (!seen.Add(key)) return;
+            var plan = (Made: made.ToArray(), Moved: moved.Count, Teachers: moved.Select(engine.TeacherOf).Distinct().Count(), Cost: Cost(made.ToArray()));
+            var at = Kept.FindIndex(k => (k.Moved, k.Teachers, k.Cost).CompareTo((plan.Moved, plan.Teachers, plan.Cost)) > 0);
+            Kept.Insert(at < 0 ? Kept.Count : at, plan);
+            if (Kept.Count > keep) Kept.RemoveAt(Kept.Count - 1);
+        }
+    }
     // The lessons the trades so far left at the same time as a moved one; dead when two moved lessons clash (a lesson is moved once).
     (List<TimetablePosition> Todo, bool Dead) Tangle(HashSet<TimetablePosition> used)
     {
@@ -343,10 +470,9 @@ public sealed class SwapEngine
         return best?.Select(m => new TimetableSwapOption(m[0].Second, m)).ToArray() ?? [];
     }
 
-    // 교체 도우미: whole requests that empty the signed-in teacher's lessons in these periods (and those of the teachers named in
-    // also, by TeacherOf), keep every rule and leave nobody in two places. Fewest lessons of other teachers moved first, then
-    // fewest of them disturbed, then same-day before same-week before another week.
-    public TimetableSuggestResult Suggest(TimetableTime[] vacate, long budgetMs = 3000, string[]? also = null)
+    // The quick search 교체 도우미 used up to 0.2.2: the first 40 requests found nearest first, sorted. It does not find the fewest
+    // lessons moved (in made-up schools it moved 19 more in 10 of 24 hard cases); kept for when the real search runs out of time.
+    public TimetableSuggestResult SuggestQuick(TimetableTime[] vacate, long budgetMs = 3000, string[]? also = null, int? days = null)
     {
         var empty = vacate.Select(t => (t.Date, t.Period)).ToHashSet();
         var others = (also ?? []).ToHashSet();
@@ -369,7 +495,9 @@ public sealed class SwapEngine
             return (todo, false);
         }
         // The teacher's own lesson never lands in another period that is to be emptied.
-        bool Allowed(TimetablePosition at, TimetablePosition target) => !(empty.Contains((target.Date, target.Period)) && Owns(lessons[at]));
+        var near = days is { } reach ? vacate.SelectMany(t => Reach(t.Date, reach)).ToHashSet() : null;
+        bool Allowed(TimetablePosition at, TimetablePosition target) => (near is null || near.Contains(target.Date)) &&
+            !(empty.Contains((target.Date, target.Period)) && Owns(lessons[at]));
         var search = new Search(this, Problems, Allowed, 40, budgetMs);
         // Every emptied lesson takes a trade of its own, so more of them need a deeper look.
         search.Run(drafted.ToHashSet(), draft.Count, Math.Clamp(mine.Length + 1, 3, 6));
@@ -379,6 +507,45 @@ public sealed class SwapEngine
             .OrderBy(p => p.Moved.Length).ThenBy(p => p.Moved.Select(TeacherOf).Distinct().Count()).ThenBy(p => Cost(p.Made)).Take(5)
             .Select(p => new TimetableSuggestion(p.All, p.All.All(e => e.First.Date == e.Second.Date), p.Moved.Length, p.Moved.Select(TeacherOf).Distinct().Count())).ToArray();
         return new(plans);
+    }
+
+    // 교체 도우미: whole requests that empty the signed-in teacher's lessons in these periods (and those of the teachers named in
+    // also, by TeacherOf), keep every rule and leave nobody in two places. Fewest lessons of other teachers moved first, then
+    // fewest of them disturbed, then same-day before same-week before another week. Up to spare more trades than lessons to
+    // empty: one more trade often moves far fewer lessons. Complete says the first request is proven the fewest there is.
+    // With days, no trade leaves the days within that reach of the emptied ones (0: the same day alone).
+    public TimetableSuggestResult Suggest(TimetableTime[] vacate, long budgetMs = DefaultBudgetMs, string[]? also = null, int spare = 2, int? days = null)
+    {
+        var empty = vacate.Select(t => (t.Date, t.Period)).ToHashSet();
+        var others = (also ?? []).ToHashSet();
+        bool Owns(TimetableSlot lesson) => this.Owns(lesson) || others.Contains(TeacherOf(lesson));
+        var mine = lessons.Where(l => empty.Contains((l.Key.Date, l.Key.Period)) && Owns(l.Value)).Select(l => l.Key).ToArray();
+        if (mine.Length == 0) return new([], others.Count > 0 ? "비울 시간에 고른 선생님들의 수업이 없습니다." : "비울 시간에 선생님의 수업이 없습니다.");
+        if (mine.Any(Past)) return new([], "이미 시작했거나 지난 수업은 옮길 수 없습니다.");
+        if (mine.Any(Kept)) return new([], "‘교체하지 않는 시간’(창의적 체험활동 등)의 수업은 시간표 담당자만 바꿀 수 있습니다.");
+        (List<TimetablePosition>, bool) Problems(HashSet<TimetablePosition> used)
+        {
+            var (todo, dead) = Tangle(used);
+            if (dead) return (todo, true);
+            foreach (var (date, period) in empty)
+                foreach (var p in atTime.GetValueOrDefault((date, period)) ?? [])
+                    if (lessons.TryGetValue(p, out var lesson) && Owns(lesson))
+                    {
+                        if (used.Contains(p)) return (todo, true);
+                        if (!todo.Contains(p)) todo.Add(p);
+                    }
+            return (todo, false);
+        }
+        var near = days is { } reach ? vacate.SelectMany(t => Reach(t.Date, reach)).ToHashSet() : null;
+        bool Allowed(TimetablePosition at, TimetablePosition target) => (near is null || near.Contains(target.Date)) &&
+            !(empty.Contains((target.Date, target.Period)) && Owns(lessons[at]));
+        var search = new Best(this, Problems, Allowed, Owns, 5, budgetMs);
+        search.Run(drafted.ToHashSet(), draft.Count, Math.Clamp(mine.Length + spare, 3, 8));
+        var plans = search.Kept.Select(k => k.Made.SelectMany(x => x).ToArray() is var all
+            ? new TimetableSuggestion(all, all.All(e => e.First.Date == e.Second.Date), k.Moved, k.Teachers) : null!).ToArray();
+        // Out of time before the first request: the quick search's best, not proven the fewest.
+        if (plans.Length == 0 && !search.Exhausted) return SuggestQuick(vacate, 1000, also, days) with { Complete = false };
+        return new(plans, Complete: search.Proven || plans.Length == 0);
     }
 
     // The board's view of the lessons as the draft leaves them, for the given classes (or all) on the given days (or all).

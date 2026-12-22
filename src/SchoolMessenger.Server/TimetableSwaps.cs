@@ -742,7 +742,8 @@ public sealed partial class Timetables
         var engine = Engine(user, searched.Concat(DatesOf(draft)), request.Dependencies);
         if (!engine.Draft(draft)) throw new FilePolicyException("교체 대상이 바뀌었습니다. 신청을 다시 검토하세요.", 409);
         if (engine.Overlaps().Length > 0) throw new FilePolicyException("지금 바꾼 수업에 겹친 수업이 있습니다. 먼저 정리하세요.", 409);
-        var result = engine.Suggest(request.Vacate);
+        // Only programs before 0.1.12 ask the server; it keeps to a short look so the school server stays quick.
+        var result = engine.Suggest(request.Vacate, 3000);
         if (result.Problem is { } problem) throw new FilePolicyException(problem);
         return Results.Ok(result.Plans);
     }

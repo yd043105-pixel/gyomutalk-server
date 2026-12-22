@@ -4,6 +4,7 @@
 // SwapEngine re-checks every answer: no teacher in two classes by the clock, every elective block still together, nothing
 // into a marked period or a time kept out, and every trade inside the school's range.
 //   dotnet run -c Release                      the measurements and the check
+//   dotnet run -c Release -- part <n> [perGrade] [weekly]   one part (1 to 3 together, 4, 5 or 6), so that parts run side by side
 //   dotnet run -c Release -- export <file> <perGrade> <weekly>   a school for the server round trip
 //   dotnet run -c Release -- plans <swap-data.json> <out.json>    requests from the server's own data, to send back to it
 using System.Diagnostics;
@@ -15,12 +16,14 @@ var json = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented
 if (args.Length > 0 && args[0] == "export") { Export(args[1], int.Parse(args[2]), int.Parse(args[3])); return 0; }
 if (args.Length > 0 && args[0] == "plans") { Plans(args[1], args[2]); return 0; }
 
+var part = args.Length > 1 && args[0] == "part" ? int.Parse(args[1]) : 0; var size = part > 0 && args.Length > 2 ? int.Parse(args[2]) : 0; var hours = part > 0 && args.Length > 3 ? int.Parse(args[3]) : 0;
+bool Runs(int number, int perGrade = 0) => (part == 0 || part == number) && (size == 0 || perGrade == 0 || size == perGrade);
 var monday = new DateOnly(2026, 12, 7);
 var clock = new DateTimeOffset(2026, 12, 7, 7, 0, 0, TimeSpan.FromHours(9));
 var faults = 0;
 Console.WriteLine("학급  주시수  | 고르기(후보 초록/주황, ms 평균/최대) | 도우미(성공, 교체수, 같은날, ms 평균/최대) | 자동정리(성공, 추가교체, ms 평균/최대) | 묶음 고르기(초록/주황) | 검사 위반");
-foreach (var perGrade in new[] { 10, 5 })
-    foreach (var weekly in new[] { 26, 27, 28, 29, 30, 31 })
+foreach (var perGrade in new[] { 10, 5 }.Where(n => Runs(1, n)))
+    foreach (var weekly in new[] { 26, 27, 28, 29, 30, 31 }.Where(w => hours == 0 || w == hours))
     {
         var school = Generate(perGrade, weekly, 1000 + perGrade * 100 + weekly, monday);
         var data = school.Data;
@@ -86,6 +89,7 @@ foreach (var perGrade in new[] { 10, 5 })
     }
 // 4. 교체 도우미 with a colleague (a trip together) and a subject kept out of trades (creative activities): both teachers'
 //    periods empty, plans that move fewer of the others' lessons first, and the kept subject never moves.
+if (Runs(4))
 {
     var school = Generate(5, 28, 4242, monday);
     var random = new Random(4242);
@@ -124,6 +128,101 @@ foreach (var perGrade in new[] { 10, 5 })
     faults += violations.Count;
     foreach (var v in violations.Distinct().Take(5)) Console.WriteLine("  위반: " + v);
     Console.WriteLine($"함께 비우기: {helped}/{asked}개 교체안 찾음, 교체하지 않는 과목 ‘{keep}’ · 위반 {violations.Count}");
+}
+// 5. 교체 도우미 finds the fewest other teachers' lessons moved: a teacher's whole day (2–3 lessons) emptied. Up to 0.2.2 it showed
+//    the best of the first 40 requests found nearest first, which in made-up schools moved 19 more lessons in 10 of 24 such days.
+//    The search must never move more than that quick search, its first request must be the fewest of those it shows, and a request
+//    it calls the fewest must stay so when it is given three times as long.
+foreach (var (perGrade, weekly) in new[] { (5, 28), (10, 29) }.Where(x => Runs(5, x.Item1)))
+{
+    var school = Generate(perGrade, weekly, 1000 + perGrade * 100 + weekly, monday);
+    var data = school.Data; var random = new Random(perGrade * 31 + weekly);
+    var week0 = data.Slots.Where(s => string.CompareOrdinal(s.Position.Date, monday.AddDays(5).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)) < 0).ToArray();
+    var probe = new SwapEngine(data with { Manager = true }, clock);
+    var days = week0.Where(s => !probe.IsFixed(s.Position)).GroupBy(s => (s.Lesson.TeacherId, s.Position.Date))
+        .Select(g => (g.Key.TeacherId, g.Key.Date, Periods: g.Select(s => s.Position.Period).Distinct().Order().ToArray()))
+        .Where(x => x.Periods.Length is 2 or 3).OrderBy(_ => random.Next()).Take(8).ToArray();
+    var violations = new List<string>(); var fewer = new List<int>(); var proven = 0; var times = new List<double>();
+    foreach (var (teacher, date, periods) in days)
+    {
+        var vacate = periods.Select(p => new TimetableTime(date, p)).ToArray();
+        SwapEngine Mine() => new(data with { UserId = teacher, Manager = false }, clock);
+        var quick = Mine().SuggestQuick(vacate);
+        var watch = Stopwatch.StartNew(); var best = Mine().Suggest(vacate); times.Add(watch.Elapsed.TotalMilliseconds);
+        foreach (var plan in best.Plans) { Check(data, plan.Exchanges, false, violations, "가장 적게"); Emptied(data, plan.Exchanges, teacher, vacate.ToList(), violations); }
+        if (best.Plans.Skip(1).Any(p => p.MovedLessons < best.Plans[0].MovedLessons)) violations.Add("도우미: 첫 교체안보다 적게 옮기는 안이 뒤에 있음");
+        if (quick.Plans.Length > 0 && (best.Plans.Length == 0 || best.Plans[0].MovedLessons > quick.Plans.Min(p => p.MovedLessons)))
+            violations.Add($"도우미: 예전 방식보다 다른 선생님 수업을 더 많이 옮김({(best.Plans.Length == 0 ? "못 찾음" : best.Plans[0].MovedLessons)} > {quick.Plans.Min(p => p.MovedLessons)})");
+        if (quick.Plans.Length > 0 && best.Plans.Length > 0) fewer.Add(quick.Plans.Min(p => p.MovedLessons) - best.Plans[0].MovedLessons);
+        if (best.Complete && best.Plans.Length > 0)
+        {
+            proven++;
+            var longer = Mine().Suggest(vacate, SwapEngine.DefaultBudgetMs * 3);
+            if (longer.Plans.Length == 0 || longer.Plans[0].MovedLessons != best.Plans[0].MovedLessons) violations.Add("도우미: 가장 적다고 한 교체안보다 적게 옮기는 안이 있음");
+        }
+    }
+    faults += violations.Count;
+    foreach (var v in violations.Distinct().Take(5)) Console.WriteLine("  위반: " + v);
+    Console.WriteLine($"가장 적게 옮기기 {perGrade * 3}학급: 하루 비우기 {days.Length}건, 가장 적음을 확인 {proven}건, 예전 방식보다 적게 옮김 {fewer.Count(f => f > 0)}건(평균 {fewer.Where(f => f > 0).DefaultIfEmpty().Average():0.0}개), " +
+        $"시간 평균 {times.Average() / 1000:0.0}초·최대 {times.Max() / 1000:0.0}초 · 위반 {violations.Count}");
+}
+// 6. 교체 도우미 looks on the same day first, then 7 and 14 days either side when the teacher asks: no plan leaves its reach or
+//    touches a lesson that has begun, a trade within the day is never missed, and "none" is only said when there is none. The
+//    clock stands on Wednesday morning in the second period, so days before it are past.
+if (Runs(6))
+{
+    var midweek = new DateTimeOffset(2026, 12, 9, 10, 0, 0, TimeSpan.FromHours(9)); var now = "10:00"; const string today = "2026-12-09";
+    foreach (var (perGrade, weekly, weeks) in new[] { (5, 28, 2), (10, 30, 2), (5, 30, 0), (5, 29, 1) }.Where(x => Runs(6, x.Item1)))
+    {
+        var school = Generate(perGrade, weekly, 7000 + perGrade * 100 + weekly, monday);
+        var data = school.Data with { SwapWeeks = weeks }; var random = new Random(perGrade * 77 + weekly);
+        var probe = new SwapEngine(data with { Manager = true }, midweek);
+        var last = monday.AddDays(11).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var open = data.Slots.Where(s => string.CompareOrdinal(s.Position.Date, today) > 0 && string.CompareOrdinal(s.Position.Date, last) <= 0 && !probe.IsFixed(s.Position)).ToArray();
+        var violations = new List<string>(); var times = new List<double>(); var found = new int[SwapEngine.HelperReach.Length]; var none = 0; var asked = 0; var refilled = 0;
+        // One period, then a teacher's whole day: with all seven periods emptied nothing can stay on the day.
+        var requests = Sample(open, 25, random).Select(s => (s.Lesson.TeacherId, s.Position.Date, Periods: new[] { s.Position.Period }))
+            .Concat(Sample(open, 6, random).Select(s => (s.Lesson.TeacherId, s.Position.Date, Periods: Enumerable.Range(1, 7).ToArray()))).ToArray();
+        foreach (var (teacher, date, periods) in requests)
+        {
+            asked++;
+            var vacate = periods.Select(p => new TimetableTime(date, p)).ToArray();
+            SwapEngine Mine() => new(data with { UserId = teacher, Manager = false }, midweek);
+            int Apart(string d) => Math.Abs(DateOnly.ParseExact(d, "yyyy-MM-dd", CultureInfo.InvariantCulture).DayNumber - DateOnly.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture).DayNumber);
+            int? days = 0;
+            while (days is { } reach)
+            {
+                var watch = Stopwatch.StartNew(); var result = Mine().Suggest(vacate, days: reach); if (reach == 0) times.Add(watch.Elapsed.TotalMilliseconds);
+                foreach (var plan in result.Plans)
+                {
+                    Check(data, plan.Exchanges, false, violations, "단계 찾기"); Emptied(data, plan.Exchanges, teacher, vacate.ToList(), violations);
+                    foreach (var p in plan.Exchanges.SelectMany(e => new[] { e.First, e.Second }))
+                    {
+                        if (Apart(p.Date) > reach) violations.Add($"단계 찾기: {SwapEngine.ReachName(reach)} 밖의 날짜와 교체");
+                        if (string.CompareOrdinal(p.Date, today) < 0 || p.Date == today && string.CompareOrdinal(Times(data.Grades[p.ClassId], p.Period).Start, now) <= 0) violations.Add("단계 찾기: 이미 지난 수업과 교체");
+                    }
+                    if (reach == 0 && !plan.SameDay) violations.Add("단계 찾기: 같은 날 단계에서 다른 날과 교체");
+                }
+                if (reach == 0 && periods.Length == 7 && result.Plans.Length > 0) violations.Add("단계 찾기: 하루를 모두 비우는데 같은 날 교체안이 나옴");
+                if (reach == 0 && result.Plans.Length == 0 && periods.Length == 1)
+                {
+                    var at = data.Slots.First(s => s.Lesson.TeacherId == teacher && s.Position.Date == date && s.Position.Period == periods[0]).Position;
+                    // A trade that brings another of the teacher's own lessons into the period (two elective blocks) does not empty it.
+                    bool Empties(TimetableSwapOption option) { var left = new List<string>(); Emptied(data, option.Exchanges, teacher, vacate.ToList(), left); return left.Count == 0; }
+                    var direct = Mine().Options(at, [date], allowOverlap: false);
+                    if (direct.Any(Empties)) violations.Add("단계 찾기: 같은 날 바로 바꿀 수 있는데 없다고 함");
+                    else if (direct.Length > 0) refilled++;
+                }
+                if (result.Plans.Length > 0) { found[Array.IndexOf(SwapEngine.HelperReach, reach)]++; break; }
+                days = Mine().WiderReach(date, reach);
+                if (days is null) none++;
+            }
+            if (weeks == 0 && Mine().Reach(date, 14).Any(d => SwapEngine.WeekOf(d) != SwapEngine.WeekOf(date))) violations.Add("단계 찾기: 학교가 정한 교체 범위를 넘음");
+        }
+        faults += violations.Count;
+        foreach (var v in violations.Distinct().Take(5)) Console.WriteLine("  위반: " + v);
+        Console.WriteLine($"단계 찾기 {perGrade * 3}학급(교체 범위 {weeks}주): {asked}건 중 같은 날 {found[0]}·7일 {found[1]}·14일 {found[2]}·없음 {none}(바꾸면 자기 수업이 도로 들어오는 경우 {refilled}), 같은 날 찾기 평균 {times.Average():0}ms·최대 {times.Max():0}ms · 위반 {violations.Count}");
+    }
 }
 Console.WriteLine(faults == 0 ? "PASS 모든 교체안이 독립 검사를 통과했습니다." : $"FAIL 위반 {faults}건");
 return faults == 0 ? 0 : 1;

@@ -177,7 +177,7 @@ public sealed partial class TimetableWindow
         if (boardPlan.Unavailable is not null && mine.Length > 0)
         {
             var helper = new Button { Content = "교체 도우미", Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = "비울 시간을 알려 주면 규칙에 맞는 교체안을 찾아 줍니다." };
-            helper.SetResourceReference(StyleProperty, "PrimaryButton"); helper.Click += async (_, _) => await Run(SwapHelper);
+            helper.SetResourceReference(StyleProperty, "PrimaryButton"); helper.Click += async (_, _) => await SwapHelper();
             tools.Children.Add(helper);
         }
         boardCarryChip = null;
@@ -923,6 +923,8 @@ public sealed partial class TimetableWindow
             await BoardMark(later, 7, me, "", true); boardMarking = false; await Board();
             if ((boardPlan.Unavailable ?? []).Any(u => u.Date == later && (u.TeacherId == me && u.Period == 7 || u.TeacherId == other?.TeacherId && u.Period == 6))) throw new InvalidOperationException("수업 불가 표시를 지우지 못했습니다.");
             await VerifyHelper(pick, captureWindow);
+            await VerifyHelperApply(pick, capture, captureWindow);
+        await VerifyHelperApply(pick, capture);
         }
         // Without scrolling: the days on top, every lesson column, and the request controls at the bottom.
         bool Inside(FrameworkElement? part)
