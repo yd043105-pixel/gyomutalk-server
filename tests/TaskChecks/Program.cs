@@ -27,4 +27,11 @@ if(notice.Count!=1||notice[0].Title!="반별 출석부 제출"||notice[0].DueDat
 // Suggestions saved before this rule are sorted out the same way when the PC opens them.
 if(TaskCandidates.StillSuggested(null,"11월 방과후학교 시수 통계를 전송드리오니 꼭 확인을 부탁드리겠습니다.")||TaskCandidates.StillSuggested("2026-12-02","혹시나 이상이 있으신 경우 연락 부탁드리겠습니다.")||!TaskCandidates.StillSuggested("2026-11-06","11월 6일까지 반별 출석부를 제출해 주세요."))
     throw new Exception("saved suggestions are not sorted out by the deadline rule");
+// A date without a year is the nearest one: in December "1월 5일" is next January, while a day just past stays this year's.
+void Year(DateOnly day,string text,string expected){var c=TaskCandidates.Candidates($"{text}까지 출석부를 제출해 주세요.",new DateTimeOffset(day,new TimeOnly(9,0),TimeSpan.FromHours(9)).ToUnixTimeMilliseconds()).SingleOrDefault();
+    if(c?.DueDate!=expected||c.Title!="출석부 제출")throw new Exception($"{day:yyyy-MM-dd} {text}: expected {expected}, got {c?.DueDate} {c?.Title}");}
+var december=new DateOnly(2026,12,23);
+Year(december,"1월 5일","2027-01-05");Year(december,"3월 2일","2027-03-02");Year(december,"12월 31일","2026-12-31");Year(december,"12월 21일","2026-12-21");Year(december,"9월 1일","2026-09-01");
+Year(december,"2027년 1월 5일","2027-01-05");Year(december,"2026년 1월 5일","2026-01-05");
+Year(new(2027,1,4),"1월 8일","2027-01-08");Year(new(2027,6,30),"1월 8일","2027-01-08");Year(new(2027,12,20),"2월 29일","2028-02-29");
 Console.WriteLine("ok");

@@ -46,7 +46,10 @@ public static class TaskCandidates
         if (DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var iso)) return iso;
         if (int.TryParse(m.Groups[2].Value, out var month) && int.TryParse(m.Groups[3].Value, out var date))
         {
-            var year = int.TryParse(m.Groups[1].Value, out var parsedYear) ? parsedYear : today.Year;
+            var named = int.TryParse(m.Groups[1].Value, out var parsedYear);
+            var year = named ? parsedYear : today.Year;
+            // "1월 5일까지" written in December means next January: without a year, a day more than half a year back is next year's.
+            if (!named && (month, date).CompareTo((today.AddMonths(-6).Month, today.AddMonths(-6).Day)) < 0 && today.Month > 6) year++;
             if (year is >= 1 and <= 9999 && month is >= 1 and <= 12 && date >= 1 && date <= DateTime.DaysInMonth(year, month)) return new DateOnly(year, month, date);
         }
         return null;
